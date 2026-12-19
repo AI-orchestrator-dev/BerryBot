@@ -8,6 +8,7 @@ from flask import Blueprint, current_app, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
 from . import db
+from .http_retry import RETRY_STATUSES, request_with_retry
 from .models import InterviewSession, Resume, User
 from .workflow import complete_user_stage, require_stage
 
@@ -31,46 +32,82 @@ def llm_settings():
     return provider, api_key, model, api_url
 
 
+BUSY_ERROR = "The AI interviewer is busy right now. Wait a minute and try again."
+
+
+def fallback_models():
+    """Extra models to try, in order, when the main one is rate limited or down (LLM_FALLBACK_MODELS)."""
+    return [m.strip() for m in (os.getenv("LLM_FALLBACK_MODELS") or "").split(",") if m.strip()]
+
+
 def llm_request(messages, temperature=0.4):
-    """Ask the configured model and return (text, error). Errors shown to candidates stay generic."""
+    """Ask the configured model and return (text, error). Errors shown to candidates stay generic.
+
+    Each model gets retries with backoff for rate limits and server errors; after that the
+    next model in LLM_FALLBACK_MODELS is tried. Bad keys and bad requests are not retried.
+    """
     provider, api_key, model, api_url = llm_settings()
     if not api_key or (provider == "openai_compatible" and not api_url):
         return None, "LLM integration is not configured. Set LLM_API_URL, LLM_API_KEY, and LLM_MODEL."
-    if provider == "anthropic":
-        return anthropic_request(messages, temperature, api_key, model, api_url)
-    return openai_compatible_request(messages, temperature, api_key, model, api_url)
+    last_failure = "fatal"
+    first_failure = None
+    for candidate in [model] + [m for m in fallback_models() if m != model]:
+        if candidate.startswith("claude"):
+            text, failure = anthropic_request(messages, temperature, api_key, candidate, api_url if provider == "anthropic" else "")
+        else:
+            text, failure = openai_compatible_request(messages, temperature, api_key, candidate, api_url)
+        if text is not None:
+            if candidate != model:
+                current_app.logger.warning("AI interviewer answered with fallback model %s after %s failed (%s).", candidate, model, first_failure)
+            return text, None
+        last_failure = failure
+        first_failure = first_failure or failure
+        if failure == "fatal":
+            break
+        current_app.logger.warning("Model %s failed (%s); trying the next model if one is set.", candidate, failure)
+    return None, BUSY_ERROR if last_failure == "rate_limited" else PROVIDER_ERROR
 
 
 def openai_compatible_request(messages, temperature, api_key, model, api_url):
+    """Return (text, None) or (None, failure) where failure is rate_limited, unavailable or fatal."""
     try:
-        response = requests.post(
+        response = request_with_retry(
+            "POST",
             f"{api_url}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json={"model": model, "messages": messages, "temperature": temperature},
-            timeout=60,
+            timeout=30,
+            retries=2,
+            max_wait=8,
+            budget=45,
         )
     except requests.RequestException:
-        current_app.logger.exception("LLM provider request failed")
-        return None, PROVIDER_ERROR
+        current_app.logger.exception("LLM provider request failed (%s)", model)
+        return None, "unavailable"
     if not response.ok:
         # Provider details go to the server log only, never to the candidate.
-        current_app.logger.error("LLM provider returned HTTP %s: %s", response.status_code, response.text[:300])
-        return None, PROVIDER_ERROR
+        current_app.logger.error("LLM provider returned HTTP %s for %s: %s", response.status_code, model, response.text[:300])
+        if response.status_code == 429:
+            return None, "rate_limited"
+        if response.status_code in RETRY_STATUSES or response.status_code == 404:
+            return None, "unavailable"
+        return None, "fatal"
     try:
         content = response.json()["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError, ValueError):
-        current_app.logger.error("LLM provider returned an unexpected response format.")
-        return None, PROVIDER_ERROR
+        current_app.logger.error("LLM provider returned an unexpected response format (%s).", model)
+        return None, "unavailable"
     if not isinstance(content, str) or not content.strip():
-        return None, PROVIDER_ERROR
+        return None, "unavailable"
     return content, None
 
 
 def anthropic_request(messages, temperature, api_key, model, api_url):
-    """Claude through the Anthropic SDK. A leading system message becomes the system prompt.
+    """Claude through the Anthropic SDK. Returns (text, None) or (None, failure).
 
-    Current Claude models choose their own sampling, so `temperature` is not sent;
-    low values ask for a more careful answer (more effort) instead.
+    A leading system message becomes the system prompt. Current Claude models choose
+    their own sampling, so `temperature` is not sent; low values ask for more effort instead.
+    The SDK itself retries rate limits and server errors with backoff.
     """
     system = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
     chat = [{"role": m["role"], "content": m["content"]} for m in messages if m.get("role") in ("user", "assistant")]
@@ -83,7 +120,7 @@ def anthropic_request(messages, temperature, api_key, model, api_url):
     if system:
         request_args["system"] = system
 
-    client = anthropic.Anthropic(api_key=api_key, base_url=api_url or None, timeout=60.0, max_retries=1)
+    client = anthropic.Anthropic(api_key=api_key, base_url=api_url or None, timeout=45.0, max_retries=2)
     try:
         if model in FALLBACK_MODELS:
             # On a safety decline, the API re-runs the request on a fallback model in the same call.
@@ -96,24 +133,24 @@ def anthropic_request(messages, temperature, api_key, model, api_url):
             response = client.messages.create(**request_args)
     except anthropic.AuthenticationError:
         current_app.logger.error("Anthropic API rejected the key in LLM_API_KEY.")
-        return None, PROVIDER_ERROR
+        return None, "fatal"
     except anthropic.RateLimitError:
-        current_app.logger.error("Anthropic API rate limit reached.")
-        return None, PROVIDER_ERROR
+        current_app.logger.error("Anthropic API rate limit reached (%s).", model)
+        return None, "rate_limited"
     except anthropic.APIStatusError as error:
         current_app.logger.error("Anthropic API returned HTTP %s: %s", error.status_code, str(error)[:300])
-        return None, PROVIDER_ERROR
+        return None, "unavailable" if error.status_code >= 500 or error.status_code == 404 else "fatal"
     except anthropic.APIConnectionError:
         current_app.logger.exception("Anthropic API request failed")
-        return None, PROVIDER_ERROR
+        return None, "unavailable"
 
     if response.stop_reason == "refusal":
         current_app.logger.error("Claude declined the request (refusal).")
-        return None, PROVIDER_ERROR
+        return None, "fatal"
     content = "".join(block.text for block in response.content if block.type == "text")
     if not content.strip():
         current_app.logger.error("Claude returned no text (stop_reason=%s).", response.stop_reason)
-        return None, PROVIDER_ERROR
+        return None, "unavailable"
     return content, None
 
 

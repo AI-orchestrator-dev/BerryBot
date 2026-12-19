@@ -122,14 +122,21 @@ def test_resume_cannot_be_reanalyzed_after_the_stage_closes(client):
 
 
 class FakeGithubResponse:
-    ok = True
-    status_code = 200
-
-    def __init__(self, payload):
-        self.payload = payload
+    def __init__(self, payload, status_code=200, headers=None):
+        self.payload, self.status_code, self.headers = payload, status_code, headers or {}
+        self.ok = status_code < 400
+        self.text = str(payload)
 
     def json(self):
         return self.payload
+
+
+@pytest.fixture(autouse=True)
+def clear_github_cache():
+    import app.github
+
+    app.github._repo_cache.clear()
+    yield
 
 
 def test_github_verification_order_ownership_and_single_api_call(client, monkeypatch):
@@ -141,11 +148,11 @@ def test_github_verification_order_ownership_and_single_api_call(client, monkeyp
         for i in range(50)
     ]
 
-    def fake_get(url, **kwargs):
+    def fake_get(method, url, **kwargs):
         calls.append(url)
         return FakeGithubResponse(repos)
 
-    monkeypatch.setattr("app.github.requests.get", fake_get)
+    monkeypatch.setattr("app.http_retry.requests.request", fake_get)
     too_early = client.post("/api/github/verify", headers=headers, json={"github_url": "https://github.com/candidate-dev"})
     assert too_early.status_code == 403
 
@@ -345,11 +352,11 @@ def test_gemini_interview_uses_openai_compatible_endpoint(client, monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "Tell me about a project."}}]}
 
-    def fake_post(url, headers, json, timeout):
+    def fake_post(method, url, headers, json, timeout):
         calls.append((url, headers["Authorization"], json["model"]))
         return Reply()
 
-    monkeypatch.setattr("app.interview.requests.post", fake_post)
+    monkeypatch.setattr("app.http_retry.requests.request", fake_post)
     response = client.post("/api/interview/start", headers=headers, json={})
     assert response.status_code == 200
     assert response.get_json()["question"] == "Tell me about a project."
@@ -378,3 +385,117 @@ def test_gemini_health_check_reports_rejected_key(client, monkeypatch):
     assert "sk-secret" not in response.get_data(as_text=True)
     assert client.get("/api/health/ai").get_json() == {"ai": "ok"}
     assert seen[0] == "https://generativelanguage.googleapis.com/v1beta/openai/models/gemini-3.8-flash"
+
+
+def test_github_rate_limit_retries_then_reuses_cache_and_explains_wait(client, monkeypatch):
+    import time as real_time
+
+    headers = auth_headers(register(client))
+    resume_id = upload_resume(client, headers)
+    client.post("/api/resume/analyze", headers=headers, json={"resume_id": resume_id, "job_role": "Python Developer"})
+    monkeypatch.setattr("app.http_retry.time.sleep", lambda seconds: None)
+    limited = FakeGithubResponse({"message": "API rate limit exceeded"}, 403, {
+        "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(real_time.time()) + 600)})
+    calls = []
+    monkeypatch.setattr("app.http_retry.requests.request", lambda method, url, **kwargs: calls.append(url) or limited)
+
+    response = client.post("/api/github/verify", headers=headers, json={"github_url": "https://github.com/candidate-dev"})
+    assert response.status_code == 503
+    assert "about 10 minutes" in response.get_json()["error"]
+    assert len(calls) == 1  # a 10 minute wait is too long to retry inside the request
+
+
+def test_github_short_rate_limit_is_retried(client, monkeypatch):
+    headers = auth_headers(register(client))
+    resume_id = upload_resume(client, headers)
+    client.post("/api/resume/analyze", headers=headers, json={"resume_id": resume_id, "job_role": "Python Developer"})
+    monkeypatch.setattr("app.http_retry.time.sleep", lambda seconds: None)
+    replies = [
+        FakeGithubResponse({"message": "slow down"}, 429, {"Retry-After": "2"}),
+        FakeGithubResponse([{"name": "a", "html_url": "https://github.com/candidate-dev/a", "language": "Go", "size": 1}]),
+    ]
+    monkeypatch.setattr("app.http_retry.requests.request", lambda method, url, **kwargs: replies.pop(0))
+    response = client.post("/api/github/verify", headers=headers, json={"github_url": "https://github.com/candidate-dev"})
+    assert response.status_code == 200
+    assert response.get_json()["projects"][0]["name"] == "a"
+
+
+def test_github_rate_limit_reuses_recent_check_of_same_profile(client, monkeypatch):
+    repos = [{"name": "a", "html_url": "https://github.com/candidate-dev/a", "language": "Go", "size": 1, "description": "d"}]
+    first = auth_headers(register(client))
+    resume_id = upload_resume(client, first)
+    client.post("/api/resume/analyze", headers=first, json={"resume_id": resume_id, "job_role": "Python Developer"})
+    monkeypatch.setattr("app.http_retry.requests.request", lambda method, url, **kwargs: FakeGithubResponse(repos))
+    assert client.post("/api/github/verify", headers=first, json={"github_url": "https://github.com/candidate-dev"}).status_code == 200
+
+    import app.github
+    app.github._repo_cache.clear()  # as after a server restart
+    limited = FakeGithubResponse({"message": "API rate limit exceeded"}, 403, {"X-RateLimit-Remaining": "0"})
+    monkeypatch.setattr("app.http_retry.requests.request", lambda method, url, **kwargs: limited)
+    second = auth_headers(client.post("/api/auth/register", json={
+        "name": "Second Candidate", "email": "second@example.com", "password": "StrongPass123",
+    }).get_json()["access_token"])
+    resume_id = upload_resume(client, second)
+    client.post("/api/resume/analyze", headers=second, json={"resume_id": resume_id, "job_role": "Python Developer"})
+    response = client.post("/api/github/verify", headers=second, json={"github_url": "https://github.com/candidate-dev"})
+    assert response.status_code == 200
+    assert response.get_json()["projects"][0]["name"] == "a"
+
+
+def gemini_env(monkeypatch, fallbacks=""):
+    monkeypatch.setenv("LLM_API_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
+    monkeypatch.setenv("LLM_API_KEY", "gemini-key")
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", fallbacks)
+    monkeypatch.setattr("app.http_retry.time.sleep", lambda seconds: None)
+
+
+class LlmReply:
+    def __init__(self, status_code=200, content="Tell me about a project.", headers=None):
+        self.status_code, self.ok, self.headers = status_code, status_code < 400, headers or {}
+        self.text = "quota exceeded" if status_code == 429 else "error"
+        self.content = content
+
+    def json(self):
+        return {"choices": [{"message": {"content": self.content}}]}
+
+
+def interview_ready(client):
+    headers = auth_headers(register(client))
+    set_stage(client, ["resume_upload", "github_verification", "aptitude", "coding"], "ai_interview")
+    return headers
+
+
+def test_llm_retries_rate_limits_then_falls_back_to_next_model(client, monkeypatch):
+    headers = interview_ready(client)
+    gemini_env(monkeypatch, "gemini-3.5-flash-lite")
+    models = []
+
+    def fake(method, url, headers, json, timeout):
+        models.append(json["model"])
+        return LlmReply(429) if json["model"] == "gemini-3.8-flash" else LlmReply()
+
+    monkeypatch.setattr("app.http_retry.requests.request", fake)
+    response = client.post("/api/interview/start", headers=headers, json={})
+    assert response.status_code == 200
+    assert models == ["gemini-3.8-flash"] * 3 + ["gemini-3.5-flash-lite"]
+
+
+def test_llm_rate_limit_everywhere_gives_busy_message(client, monkeypatch):
+    headers = interview_ready(client)
+    gemini_env(monkeypatch)
+    monkeypatch.setattr("app.http_retry.requests.request", lambda method, url, headers, json, timeout: LlmReply(429))
+    response = client.post("/api/interview/start", headers=headers, json={})
+    assert response.status_code == 503
+    assert "busy" in response.get_json()["error"]
+
+
+def test_llm_bad_key_is_not_retried_or_sent_to_fallback(client, monkeypatch):
+    headers = interview_ready(client)
+    gemini_env(monkeypatch, "gemini-3.5-flash-lite")
+    calls = []
+    monkeypatch.setattr("app.http_retry.requests.request",
+                        lambda method, url, headers, json, timeout: calls.append(json["model"]) or LlmReply(401))
+    response = client.post("/api/interview/start", headers=headers, json={})
+    assert response.status_code == 503
+    assert calls == ["gemini-3.8-flash"]

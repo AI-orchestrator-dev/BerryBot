@@ -106,11 +106,44 @@ class Judge0Response:
         return self.payload
 
 
-def configure_judge0(monkeypatch, fake_request):
+class JsonResponse:
+    def __init__(self, payload, status_code=200, headers=None):
+        self.payload, self.status_code, self.headers = payload, status_code, headers or {}
+        self.ok = status_code < 400
+        self.text = str(payload)
+
+    def json(self):
+        return self.payload
+
+
+def configure_judge0(monkeypatch, fake_request, http_calls=None):
+    """Serve Judge0's batch API in memory; `fake_request` decides each single run's result."""
     monkeypatch.setenv("JUDGE0_API_URL", "https://judge0.example")
     monkeypatch.setenv("JUDGE0_API_KEY", "test-api-key")
     monkeypatch.setenv("JUDGE0_HOST", "judge0.example")
-    monkeypatch.setattr("app.assessments.requests.request", fake_request)
+    monkeypatch.setattr("app.assessments.time.sleep", lambda seconds: None)
+    stored = {}
+
+    def fake_http(method, url, headers, timeout, **kwargs):
+        if http_calls is not None:
+            http_calls.append((method, url))
+        if method == "POST" and url.endswith("/submissions/batch"):
+            tokens = []
+            for submission in kwargs["json"]["submissions"]:
+                result = fake_request("POST", url.replace("/batch", ""), headers, timeout,
+                                      params=kwargs.get("params"), json=submission)
+                if not result.ok:
+                    return result
+                token = f"token-{len(stored)}"
+                stored[token] = result.json()
+                tokens.append({"token": token})
+            return JsonResponse(tokens, 201)
+        if method == "GET" and url.endswith("/submissions/batch"):
+            tokens = kwargs["params"]["tokens"].split(",")
+            return JsonResponse({"submissions": [{"token": token, **stored[token]} for token in tokens]})
+        raise AssertionError(f"unexpected Judge0 call {method} {url}")
+
+    monkeypatch.setattr("app.http_retry.requests.request", fake_http)
 
 
 def test_aptitude_round_has_thirty_balanced_placement_questions(client):
@@ -295,3 +328,49 @@ def test_coding_run_reports_compile_errors_and_missing_configuration(client, mon
     assert test_result["status"] == "Compilation Error"
     assert test_result["compile_output"] == "Syntax error"
     assert not test_result["passed"]
+
+
+def test_coding_submit_uses_two_judge0_requests_and_retries_rate_limits(client, monkeypatch):
+    headers, attempt = coding_attempt(client)
+    with client.application.app_context():
+        stored_attempt = db.session.get(CodingAttempt, attempt["attempt_id"])
+        cases_by_input = {
+            test_case["input"]: test_case["expected_output"]
+            for question in stored_attempt.questions
+            for test_case in question["visible_test_cases"] + question["hidden_test_cases"]
+        }
+    monkeypatch.setattr("app.http_retry.time.sleep", lambda seconds: None)
+    busy = {"left": 1}
+
+    def fake_request(method, url, headers, timeout, **kwargs):
+        if busy["left"]:
+            busy["left"] -= 1
+            return JsonResponse({"error": "Too many requests"}, 429, {"Retry-After": "1"})
+        return Judge0Response(stdout=cases_by_input[kwargs["json"]["stdin"]])
+
+    http_calls = []
+    configure_judge0(monkeypatch, fake_request, http_calls)
+    response = client.post(
+        f"/api/assessment/coding/{attempt['attempt_id']}/submit",
+        headers=headers,
+        json={"source_codes": {question["id"]: "print(1)" for question in attempt["questions"]}},
+    )
+    assert response.status_code == 200
+    assert response.get_json()["score"] == 100
+    # One rate-limited submit, its retry, and one poll per question (3 questions).
+    assert [method for method, _ in http_calls].count("POST") == 4
+    assert [method for method, _ in http_calls].count("GET") == 3
+
+
+def test_judge0_rate_limit_gives_friendly_error(client, monkeypatch):
+    headers, attempt = coding_attempt(client)
+    question = attempt["questions"][0]
+    monkeypatch.setattr("app.http_retry.time.sleep", lambda seconds: None)
+    configure_judge0(monkeypatch, lambda *args, **kwargs: JsonResponse({}, 429, {"Retry-After": "3600"}))
+    response = client.post(
+        f"/api/assessment/coding/{attempt['attempt_id']}/run",
+        headers=headers,
+        json={"question_id": question["id"], "source_code": "print(1)"},
+    )
+    assert response.status_code == 503
+    assert "busy" in response.get_json()["error"]

@@ -11,6 +11,7 @@ from .models import (
     AssessmentSession, AptitudeAttempt, CodingAttempt, CodingSubmission,
     InterviewSession, User, ProctoringViolation,
 )
+from .http_retry import request_with_retry
 from .workflow import complete_user_stage, require_stage
 
 assessments_bp = Blueprint("assessments", __name__)
@@ -322,7 +323,7 @@ def judge0_configuration():
 
 def judge0_request(method, url, headers, **kwargs):
     try:
-        response = requests.request(method, url, headers=headers, timeout=10, **kwargs)
+        response = request_with_retry(method, url, headers=headers, timeout=15, max_wait=6, budget=40, **kwargs)
     except requests.Timeout as error:
         raise Judge0Error("Judge0 did not respond in time.", 504) from error
     except requests.RequestException as error:
@@ -332,60 +333,95 @@ def judge0_request(method, url, headers, **kwargs):
         if response.status_code in (401, 403):
             message = "Judge0 authentication failed. Check JUDGE0_API_KEY and JUDGE0_HOST."
         elif response.status_code == 429:
-            message = "Judge0 rate limit reached. Try again shortly."
+            message = "The code runner is busy right now. Wait a minute and try again."
         else:
             message = f"Judge0 returned an HTTP {response.status_code} error."
-        raise Judge0Error(message, 502)
+        raise Judge0Error(message, 503 if response.status_code == 429 else 502)
     try:
         result = response.json()
     except (requests.exceptions.JSONDecodeError, ValueError) as error:
         raise Judge0Error("Judge0 returned an invalid response.", 502) from error
-    if not isinstance(result, dict):
+    if not isinstance(result, (dict, list)):
         raise Judge0Error("Judge0 returned an invalid response.", 502)
     return result
 
 
-def execute_judge0(source_code, stdin, language_id, configuration):
-    headers = {
+JUDGE0_BATCH_LIMIT = 20
+JUDGE0_PENDING = (1, 2)  # In Queue, Processing
+
+
+def judge0_headers(configuration):
+    return {
         "X-RapidAPI-Key": configuration["api_key"],
         "X-RapidAPI-Host": configuration["host"],
         "Content-Type": "application/json",
     }
+
+
+def execute_judge0_batch(source_code, language_id, stdins, configuration):
+    """Run one program against several inputs with as few Judge0 requests as possible.
+
+    Uses Judge0's batch endpoint: one request to submit every input, then polling
+    with growing gaps, instead of one request per test case.
+    """
+    headers = judge0_headers(configuration)
     base_url = configuration["api_url"]
-    result = judge0_request(
-        "POST",
-        f"{base_url}/submissions",
-        headers,
-        params={"base64_encoded": "false", "wait": "true"},
-        json={"source_code": source_code, "language_id": language_id, "stdin": stdin},
-    )
-    status = result.get("status")
-    if isinstance(status, dict) and status.get("id") in (1, 2):
-        token = result.get("token")
-        if not token:
-            raise Judge0Error("Judge0 queued the submission without returning a token.")
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            time.sleep(0.25)
-            result = judge0_request(
+    results = []
+    for start in range(0, len(stdins), JUDGE0_BATCH_LIMIT):
+        chunk = stdins[start:start + JUDGE0_BATCH_LIMIT]
+        created = judge0_request(
+            "POST",
+            f"{base_url}/submissions/batch",
+            headers,
+            params={"base64_encoded": "false"},
+            json={"submissions": [
+                {"source_code": source_code, "language_id": language_id, "stdin": stdin} for stdin in chunk
+            ]},
+        )
+        if not isinstance(created, list) or len(created) != len(chunk) or not all(
+            isinstance(item, dict) and item.get("token") for item in created
+        ):
+            raise Judge0Error("Judge0 did not accept the submissions.")
+        tokens = [item["token"] for item in created]
+        deadline = time.monotonic() + 30
+        delay = 1.0
+        while True:
+            time.sleep(delay)
+            polled = judge0_request(
                 "GET",
-                f"{base_url}/submissions/{token}",
+                f"{base_url}/submissions/batch",
                 headers,
-                params={"base64_encoded": "false"},
+                params={
+                    "tokens": ",".join(tokens),
+                    "base64_encoded": "false",
+                    "fields": "token,status,stdout,stderr,compile_output,message,time,memory",
+                },
             )
-            status = result.get("status")
-            if not isinstance(status, dict) or status.get("id") not in (1, 2):
-                return result
-        raise Judge0Error("Judge0 execution timed out while waiting for a result.", 504)
-    return result
+            submissions = polled.get("submissions") if isinstance(polled, dict) else None
+            if not isinstance(submissions, list) or len(submissions) != len(tokens):
+                raise Judge0Error("Judge0 returned an invalid response.", 502)
+            pending = [
+                item for item in submissions
+                if not isinstance(item, dict) or (item.get("status") or {}).get("id") in JUDGE0_PENDING
+            ]
+            if not pending:
+                results.extend(submissions)
+                break
+            if time.monotonic() + delay > deadline:
+                raise Judge0Error("Judge0 execution timed out while waiting for a result.", 504)
+            delay = min(delay * 1.5, 4.0)
+    return results
+
+
+def execute_judge0(source_code, stdin, language_id, configuration):
+    return execute_judge0_batch(source_code, language_id, [stdin], configuration)[0]
 
 
 def normalized_output(value):
     return (value or "").strip()
 
 
-def execute_test_case(source_code, language_id, test_case, configuration):
-    result = execute_judge0(source_code, test_case["input"], language_id, configuration)
+def grade_result(result, test_case):
     status = result.get("status") or {}
     status_description = status.get("description", "Unknown") if isinstance(status, dict) else "Unknown"
     actual_output = result.get("stdout") or ""
@@ -408,6 +444,17 @@ def execute_test_case(source_code, language_id, test_case, configuration):
         "compile_output": result.get("compile_output") or "",
         "message": result.get("message") or "",
     }
+
+
+def execute_test_cases(source_code, language_id, test_cases, configuration):
+    if not test_cases:
+        return []
+    results = execute_judge0_batch(source_code, language_id, [case["input"] for case in test_cases], configuration)
+    return [grade_result(result, case) for result, case in zip(results, test_cases)]
+
+
+def execute_test_case(source_code, language_id, test_case, configuration):
+    return execute_test_cases(source_code, language_id, [test_case], configuration)[0]
 
 
 @assessments_bp.post("/coding/<int:attempt_id>/run")
@@ -435,10 +482,9 @@ def run_code(attempt_id):
         return {"error": "Coding question not found in this attempt."}, 400
     try:
         configuration = judge0_configuration()
-        test_results = [
-            execute_test_case(source_code, language_id, test_case, configuration)
-            for test_case in question.get("visible_test_cases", [])
-        ]
+        test_results = execute_test_cases(
+            source_code, language_id, question.get("visible_test_cases", []), configuration
+        )
     except Judge0Error as error:
         return {"error": str(error)}, error.status_code
     if not test_results:
@@ -492,13 +538,10 @@ def submit_coding(attempt_id):
         configuration = judge0_configuration()
         results = []
         for question in attempt.questions:
-            test_results = [
-                execute_test_case(source_codes[question["id"]], language_id, test_case, configuration)
-                for test_case in question.get("visible_test_cases", [])
-            ] + [
-                {**execute_test_case(source_codes[question["id"]], language_id, test_case, configuration), "hidden": True}
-                for test_case in question.get("hidden_test_cases", [])
-            ]
+            visible = question.get("visible_test_cases", [])
+            hidden = question.get("hidden_test_cases", [])
+            graded = execute_test_cases(source_codes[question["id"]], language_id, visible + hidden, configuration)
+            test_results = graded[:len(visible)] + [{**item, "hidden": True} for item in graded[len(visible):]]
             results.append({
                 "question_id": question["id"],
                 "title": question["title"],
