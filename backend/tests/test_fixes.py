@@ -328,3 +328,53 @@ def test_ai_health_reports_key_problems_without_details(client, monkeypatch):
     assert response.status_code == 503 and response.get_json() == {"ai": "key_rejected"}
     assert "sk-secret" not in response.get_data(as_text=True)
     assert client.get("/api/health/ai").get_json() == {"ai": "ok"}
+
+
+def test_gemini_interview_uses_openai_compatible_endpoint(client, monkeypatch):
+    headers = auth_headers(register(client))
+    set_stage(client, ["resume_upload", "github_verification", "aptitude", "coding"], "ai_interview")
+    monkeypatch.setenv("LLM_API_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("LLM_API_KEY", "gemini-key")
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.8-flash")
+    calls = []
+
+    class Reply:
+        ok = True
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": "Tell me about a project."}}]}
+
+    def fake_post(url, headers, json, timeout):
+        calls.append((url, headers["Authorization"], json["model"]))
+        return Reply()
+
+    monkeypatch.setattr("app.interview.requests.post", fake_post)
+    response = client.post("/api/interview/start", headers=headers, json={})
+    assert response.status_code == 200
+    assert response.get_json()["question"] == "Tell me about a project."
+    assert calls == [("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "Bearer gemini-key", "gemini-3.8-flash")]
+
+
+def test_gemini_health_check_reports_rejected_key(client, monkeypatch):
+    monkeypatch.setenv("LLM_API_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
+    monkeypatch.setenv("LLM_API_KEY", "bad-key-sk-secret")
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.8-flash")
+    replies = iter([(400, "API key not valid sk-secret"), (200, "{}")])
+
+    class Reply:
+        def __init__(self, status, text):
+            self.status_code, self.text, self.ok = status, text, status < 400
+
+    seen = []
+
+    def fake_get(url, headers, timeout):
+        seen.append(url)
+        return Reply(*next(replies))
+
+    monkeypatch.setattr("app.interview.requests.get", fake_get)
+    response = client.get("/api/health/ai")
+    assert response.status_code == 503 and response.get_json() == {"ai": "key_rejected"}
+    assert "sk-secret" not in response.get_data(as_text=True)
+    assert client.get("/api/health/ai").get_json() == {"ai": "ok"}
+    assert seen[0] == "https://generativelanguage.googleapis.com/v1beta/openai/models/gemini-3.8-flash"

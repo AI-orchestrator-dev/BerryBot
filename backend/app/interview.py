@@ -3,6 +3,7 @@ import os
 import re
 
 import anthropic
+import requests
 from flask import Blueprint, current_app, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
@@ -20,18 +21,57 @@ DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"}
 
 
-def llm_request(messages, temperature=0.4):
-    """Ask Claude through the Anthropic API and return (text, error).
-
-    `messages` uses chat-style dicts; a leading {"role": "system"} entry becomes the
-    system prompt. `temperature` is kept for callers but not sent: current Claude
-    models choose their own sampling. Low values ask for a careful answer (more effort).
-    """
+def llm_settings():
     api_key = os.getenv("LLM_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
     model = os.getenv("LLM_MODEL") or DEFAULT_MODEL
-    if not api_key:
-        return None, "LLM integration is not configured. Set LLM_API_KEY to an Anthropic API key."
+    api_url = (os.getenv("LLM_API_URL") or "").strip().rstrip("/")
+    # Claude models go through the Anthropic SDK; anything else (for example Gemini)
+    # through an OpenAI-compatible /chat/completions endpoint at LLM_API_URL.
+    provider = "anthropic" if model.startswith("claude") else "openai_compatible"
+    return provider, api_key, model, api_url
 
+
+def llm_request(messages, temperature=0.4):
+    """Ask the configured model and return (text, error). Errors shown to candidates stay generic."""
+    provider, api_key, model, api_url = llm_settings()
+    if not api_key or (provider == "openai_compatible" and not api_url):
+        return None, "LLM integration is not configured. Set LLM_API_URL, LLM_API_KEY, and LLM_MODEL."
+    if provider == "anthropic":
+        return anthropic_request(messages, temperature, api_key, model, api_url)
+    return openai_compatible_request(messages, temperature, api_key, model, api_url)
+
+
+def openai_compatible_request(messages, temperature, api_key, model, api_url):
+    try:
+        response = requests.post(
+            f"{api_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={"model": model, "messages": messages, "temperature": temperature},
+            timeout=60,
+        )
+    except requests.RequestException:
+        current_app.logger.exception("LLM provider request failed")
+        return None, PROVIDER_ERROR
+    if not response.ok:
+        # Provider details go to the server log only, never to the candidate.
+        current_app.logger.error("LLM provider returned HTTP %s: %s", response.status_code, response.text[:300])
+        return None, PROVIDER_ERROR
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        current_app.logger.error("LLM provider returned an unexpected response format.")
+        return None, PROVIDER_ERROR
+    if not isinstance(content, str) or not content.strip():
+        return None, PROVIDER_ERROR
+    return content, None
+
+
+def anthropic_request(messages, temperature, api_key, model, api_url):
+    """Claude through the Anthropic SDK. A leading system message becomes the system prompt.
+
+    Current Claude models choose their own sampling, so `temperature` is not sent;
+    low values ask for a more careful answer (more effort) instead.
+    """
     system = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
     chat = [{"role": m["role"], "content": m["content"]} for m in messages if m.get("role") in ("user", "assistant")]
     request_args = {
@@ -43,12 +83,7 @@ def llm_request(messages, temperature=0.4):
     if system:
         request_args["system"] = system
 
-    client = anthropic.Anthropic(
-        api_key=api_key,
-        base_url=os.getenv("LLM_API_URL") or None,
-        timeout=60.0,
-        max_retries=1,
-    )
+    client = anthropic.Anthropic(api_key=api_key, base_url=api_url or None, timeout=60.0, max_retries=1)
     try:
         if model in FALLBACK_MODELS:
             # On a safety decline, the API re-runs the request on a fallback model in the same call.
@@ -66,7 +101,6 @@ def llm_request(messages, temperature=0.4):
         current_app.logger.error("Anthropic API rate limit reached.")
         return None, PROVIDER_ERROR
     except anthropic.APIStatusError as error:
-        # Provider details go to the server log only, never to the candidate.
         current_app.logger.error("Anthropic API returned HTTP %s: %s", error.status_code, str(error)[:300])
         return None, PROVIDER_ERROR
     except anthropic.APIConnectionError:
@@ -84,19 +118,42 @@ def llm_request(messages, temperature=0.4):
 
 
 def check_llm():
-    """Return "ok", "not_configured", "key_rejected", "model_unavailable" or "unreachable"."""
-    api_key = os.getenv("LLM_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
+    """Return "ok", "not_configured", "key_rejected", "model_unavailable" or "unreachable".
+
+    Uses a free model lookup, so no tokens are spent.
+    """
+    provider, api_key, model, api_url = llm_settings()
+    if not api_key or (provider == "openai_compatible" and not api_url):
         return "not_configured"
-    client = anthropic.Anthropic(api_key=api_key, base_url=os.getenv("LLM_API_URL") or None, timeout=15.0, max_retries=1)
+    if provider == "anthropic":
+        client = anthropic.Anthropic(api_key=api_key, base_url=api_url or None, timeout=15.0, max_retries=1)
+        try:
+            client.models.retrieve(model)
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+            return "key_rejected"
+        except anthropic.NotFoundError:
+            return "model_unavailable"
+        except (anthropic.APIStatusError, anthropic.APIConnectionError):
+            current_app.logger.exception("Anthropic API check failed")
+            return "unreachable"
+        return "ok"
     try:
-        client.models.retrieve(os.getenv("LLM_MODEL") or DEFAULT_MODEL)
-    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+        response = requests.get(
+            f"{api_url}/models/{model}",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=15,
+        )
+    except requests.RequestException:
+        current_app.logger.exception("LLM provider check failed")
+        return "unreachable"
+    if response.status_code in (400, 401, 403):
+        # Gemini answers a bad key with 400 (API_KEY_INVALID) or 401/403.
+        current_app.logger.error("LLM provider check returned HTTP %s: %s", response.status_code, response.text[:300])
         return "key_rejected"
-    except anthropic.NotFoundError:
+    if response.status_code == 404:
         return "model_unavailable"
-    except (anthropic.APIStatusError, anthropic.APIConnectionError):
-        current_app.logger.exception("Anthropic API check failed")
+    if not response.ok:
+        current_app.logger.error("LLM provider check returned HTTP %s: %s", response.status_code, response.text[:300])
         return "unreachable"
     return "ok"
 
