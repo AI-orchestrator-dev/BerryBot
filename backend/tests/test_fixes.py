@@ -207,29 +207,49 @@ def test_coding_start_checks_language_and_hides_hidden_cases_on_submit(client, m
 
 # --- interview and reports -----------------------------------------------------
 
+def fake_anthropic(monkeypatch, handler):
+    """Route the real Anthropic SDK client to an in-memory HTTP handler."""
+    import anthropic
+    import httpx2
+
+    real_client = anthropic.Anthropic
+
+    def build(**kwargs):
+        kwargs["http_client"] = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler))
+        return real_client(**kwargs)
+
+    monkeypatch.setattr("app.interview.anthropic.Anthropic", build)
+
+
+def message_reply(text):
+    import httpx2
+
+    return httpx2.Response(200, json={
+        "id": "msg_test", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+        "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": None,
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    })
+
+
 def configure_llm(monkeypatch, evaluation='```json\n{"technical_score": 70, "hr_score": 80, "communication_score": 90, "strengths": ["a"], "improvements": ["b"]}\n```'):
-    monkeypatch.setenv("LLM_API_URL", "https://llm.example")
+    import json as jsonlib
+
+    monkeypatch.delenv("LLM_API_URL", raising=False)
     monkeypatch.setenv("LLM_API_KEY", "key")
-    monkeypatch.setenv("LLM_MODEL", "model")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
     prompts = []
 
-    class Reply:
-        ok = True
-        status_code = 200
+    def handler(request):
+        body = jsonlib.loads(request.content)
+        assert request.url.path.endswith("/v1/messages")
+        assert body["model"] == "claude-opus-5-5"
+        assert "temperature" not in body
+        prompts.append([{"role": "system", "content": body.get("system", "")}] + body["messages"])
+        if "evaluator" in body.get("system", ""):
+            return message_reply(evaluation)
+        return message_reply("Tell me about a project.")
 
-        def __init__(self, content):
-            self.content = content
-
-        def json(self):
-            return {"choices": [{"message": {"content": self.content}}]}
-
-    def fake_post(url, headers, json, timeout):
-        prompts.append(json["messages"])
-        if "evaluator" in json["messages"][0]["content"]:
-            return Reply(evaluation)
-        return Reply("Tell me about a project.")
-
-    monkeypatch.setattr("app.interview.requests.post", fake_post)
+    fake_anthropic(monkeypatch, handler)
     return prompts
 
 
@@ -253,16 +273,14 @@ def test_interview_requires_stage_and_rejects_extra_answers(client, monkeypatch)
 def test_provider_errors_are_not_shown_to_candidates(client, monkeypatch):
     headers = auth_headers(register(client))
     set_stage(client, ["resume_upload", "github_verification", "aptitude", "coding"], "ai_interview")
-    monkeypatch.setenv("LLM_API_URL", "https://llm.example")
     monkeypatch.setenv("LLM_API_KEY", "key")
-    monkeypatch.setenv("LLM_MODEL", "model")
 
-    class Failure:
-        ok = False
-        status_code = 401
-        text = "invalid api key sk-secret"
+    def handler(request):
+        import httpx2
 
-    monkeypatch.setattr("app.interview.requests.post", lambda *args, **kwargs: Failure())
+        return httpx2.Response(401, json={"type": "error", "error": {"type": "authentication_error", "message": "invalid api key sk-secret"}})
+
+    fake_anthropic(monkeypatch, handler)
     response = client.post("/api/interview/start", headers=headers, json={})
     assert response.status_code == 503
     assert "sk-secret" not in response.get_data(as_text=True)

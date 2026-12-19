@@ -2,7 +2,7 @@ import json
 import os
 import re
 
-import requests
+import anthropic
 from flask import Blueprint, current_app, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
@@ -15,34 +15,70 @@ interview_bp = Blueprint("interview", __name__)
 QUESTION_COUNT = 5
 MAX_ANSWER_LENGTH = 5000
 PROVIDER_ERROR = "The AI interviewer is unavailable right now. Please try again shortly."
+DEFAULT_MODEL = "claude-opus-5-5"
+# Models that accept the server-side refusal fallback ("default" routing).
+FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"}
 
 
 def llm_request(messages, temperature=0.4):
-    api_url = os.getenv("LLM_API_URL")
-    api_key = os.getenv("LLM_API_KEY")
-    model = os.getenv("LLM_MODEL")
-    if not api_url or not api_key or not model:
-        return None, "LLM integration is not configured. Set LLM_API_URL, LLM_API_KEY, and LLM_MODEL."
+    """Ask Claude through the Anthropic API and return (text, error).
+
+    `messages` uses chat-style dicts; a leading {"role": "system"} entry becomes the
+    system prompt. `temperature` is kept for callers but not sent: current Claude
+    models choose their own sampling. Low values ask for a careful answer (more effort).
+    """
+    api_key = os.getenv("LLM_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
+    model = os.getenv("LLM_MODEL") or DEFAULT_MODEL
+    if not api_key:
+        return None, "LLM integration is not configured. Set LLM_API_KEY to an Anthropic API key."
+
+    system = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
+    chat = [{"role": m["role"], "content": m["content"]} for m in messages if m.get("role") in ("user", "assistant")]
+    request_args = {
+        "model": model,
+        "max_tokens": 16000,
+        "messages": chat,
+        "output_config": {"effort": "medium" if temperature <= 0.25 else "low"},
+    }
+    if system:
+        request_args["system"] = system
+
+    client = anthropic.Anthropic(
+        api_key=api_key,
+        base_url=os.getenv("LLM_API_URL") or None,
+        timeout=60.0,
+        max_retries=1,
+    )
     try:
-        response = requests.post(
-            f"{api_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={"model": model, "messages": messages, "temperature": temperature},
-            timeout=45,
-        )
-    except requests.RequestException:
-        current_app.logger.exception("LLM provider request failed")
+        if model in FALLBACK_MODELS:
+            # On a safety decline, the API re-runs the request on a fallback model in the same call.
+            response = client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                **request_args,
+            )
+        else:
+            response = client.messages.create(**request_args)
+    except anthropic.AuthenticationError:
+        current_app.logger.error("Anthropic API rejected the key in LLM_API_KEY.")
         return None, PROVIDER_ERROR
-    if not response.ok:
+    except anthropic.RateLimitError:
+        current_app.logger.error("Anthropic API rate limit reached.")
+        return None, PROVIDER_ERROR
+    except anthropic.APIStatusError as error:
         # Provider details go to the server log only, never to the candidate.
-        current_app.logger.error("LLM provider returned HTTP %s: %s", response.status_code, response.text[:300])
+        current_app.logger.error("Anthropic API returned HTTP %s: %s", error.status_code, str(error)[:300])
         return None, PROVIDER_ERROR
-    try:
-        content = response.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError, ValueError):
-        current_app.logger.error("LLM provider returned an unexpected response format.")
+    except anthropic.APIConnectionError:
+        current_app.logger.exception("Anthropic API request failed")
         return None, PROVIDER_ERROR
-    if not isinstance(content, str) or not content.strip():
+
+    if response.stop_reason == "refusal":
+        current_app.logger.error("Claude declined the request (refusal).")
+        return None, PROVIDER_ERROR
+    content = "".join(block.text for block in response.content if block.type == "text")
+    if not content.strip():
+        current_app.logger.error("Claude returned no text (stop_reason=%s).", response.stop_reason)
         return None, PROVIDER_ERROR
     return content, None
 
