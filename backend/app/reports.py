@@ -88,9 +88,9 @@ def rejection():
         reasons.append("The resume-to-role skill match is below 70%.")
     if analysis and analysis.missing_skills:
         reasons.append("Missing role-specific skills: " + ", ".join(analysis.missing_skills[:5]) + ".")
-    if aptitude and aptitude.score < 60:
+    if aptitude and aptitude.score is not None and aptitude.score < 60:
         reasons.append("Aptitude performance requires improvement.")
-    if coding and coding.score < 60:
+    if coding and coding.score is not None and coding.score < 60:
         reasons.append("Coding assessment performance requires improvement.")
     if interview and interview.technical_score is not None and interview.technical_score < 60:
         reasons.append("Role-specific technical interview responses need stronger evidence.")
@@ -141,8 +141,8 @@ def roadmap():
                 "Friday: timed assessment",
                 "Weekend: review and build",
             ],
-            "aptitude_gap": "Improve with timed practice" if aptitude and aptitude.score < 70 else "Maintain pace",
-            "coding_gap": "Practice one medium problem daily" if coding and coding.score < 70 else "Maintain coding practice",
+            "aptitude_gap": "Improve with timed practice" if aptitude and aptitude.score is not None and aptitude.score < 70 else "Maintain pace",
+            "coding_gap": "Practice one medium problem daily" if coding and (coding.score is None or coding.score < 70) else "Maintain coding practice",
         },
     )
     db.session.add(report)

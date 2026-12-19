@@ -276,6 +276,7 @@ def start_coding():
             "attempt_id": open_attempt.id,
             "session_id": open_attempt.session_id,
             "questions": public_coding_questions(open_attempt.questions),
+            "runner_available": judge0_ready(),
         }
     session = AssessmentSession(user_id=user.id, module="coding")
     db.session.add(session)
@@ -292,7 +293,12 @@ def start_coding():
     )
     db.session.add(attempt)
     db.session.commit()
-    return {"attempt_id": attempt.id, "session_id": session.id, "questions": public_coding_questions(questions)}
+    return {
+        "attempt_id": attempt.id,
+        "session_id": session.id,
+        "questions": public_coding_questions(questions),
+        "runner_available": judge0_ready(),
+    }
 
 
 JUDGE0_LANGUAGES = {
@@ -319,6 +325,17 @@ def judge0_configuration():
             503,
         )
     return configuration
+
+
+def judge0_ready():
+    try:
+        judge0_configuration()
+    except Judge0Error:
+        return False
+    return True
+
+
+RUNNER_MISSING = "The code runner is not set up on this site yet, so code cannot be run here."
 
 
 def judge0_request(method, url, headers, **kwargs):
@@ -480,6 +497,8 @@ def run_code(attempt_id):
     question = next((item for item in attempt.questions if item["id"] == question_id), None)
     if not question:
         return {"error": "Coding question not found in this attempt."}, 400
+    if not judge0_ready():
+        return {"error": RUNNER_MISSING + " You can still submit your answers."}, 503
     try:
         configuration = judge0_configuration()
         test_results = execute_test_cases(
@@ -512,6 +531,41 @@ def run_code(attempt_id):
     return {"submission_id": submission.id, "result": result}
 
 
+def finish_unscored_coding(attempt, source_codes):
+    """Without a code runner the answers are saved but not graded. The score stays
+    empty, so later reports leave coding out instead of counting it as zero."""
+    results = [
+        {"question_id": question["id"], "title": question["title"], "status": "not_scored",
+         "passed": 0, "total": 0, "test_results": []}
+        for question in attempt.questions
+    ]
+    attempt.submissions = results
+    attempt.score = None
+    attempt.completed_at = db.func.now()
+    for result in results:
+        db.session.add(CodingSubmission(
+            attempt_id=attempt.id,
+            question_id=result["question_id"],
+            source_code=source_codes[result["question_id"]],
+            result=result,
+        ))
+    session = db.session.get(AssessmentSession, attempt.session_id)
+    session.status = "completed"
+    session.completed_at = db.func.now()
+    complete_user_stage(current_user(), "coding")
+    db.session.commit()
+    return {
+        "score": None,
+        "scored": False,
+        "message": RUNNER_MISSING + " Your answers were saved and this round is left out of your final score.",
+        "passed_tests": 0,
+        "total_tests": 0,
+        "questions_passed": 0,
+        "questions": len(attempt.questions),
+        "results": results,
+    }
+
+
 @assessments_bp.post("/coding/<int:attempt_id>/submit")
 @jwt_required()
 def submit_coding(attempt_id):
@@ -534,6 +588,8 @@ def submit_coding(attempt_id):
     language_id = JUDGE0_LANGUAGES.get(attempt.language)
     if not language_id:
         return {"error": "This programming language is not supported."}, 400
+    if not judge0_ready():
+        return finish_unscored_coding(attempt, source_codes)
     try:
         configuration = judge0_configuration()
         results = []
@@ -585,6 +641,7 @@ def submit_coding(attempt_id):
     ]
     return {
         "score": score,
+        "scored": True,
         "passed_tests": passed,
         "total_tests": total,
         "questions_passed": sum(result["status"] == "passed" for result in results),

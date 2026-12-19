@@ -10,6 +10,44 @@ const roles = [
 ]
 const CameraContext = createContext(null)
 
+const stagePaths = {
+  resume_upload: '/resume',
+  aptitude: '/aptitude',
+  coding: '/coding',
+  ai_interview: '/interview',
+  behaviour_analysis: '/behaviour',
+  rejection_analysis: '/rejection',
+  learning_roadmap: '/roadmap',
+  final_dashboard: '/final',
+}
+
+async function currentStagePath() {
+  const { data } = await api.get('/workflow')
+  return stagePaths[data.current] || '/resume'
+}
+
+function LoadingScreen({ message = 'Loading your progress…' }) {
+  return <main className="page-loading"><div className="brand-mark">V</div><p>{message}</p></main>
+}
+
+// Sends the candidate to the stage they are on. Opening a finished or locked
+// stage used to show a form the server then refused.
+function StageGate({ stage, children }) {
+  const [current, setCurrent] = useState(undefined)
+  useEffect(() => {
+    api.get('/workflow').then(({ data }) => setCurrent(data.current)).catch(() => setCurrent(null))
+  }, [])
+  if (current === undefined) return <LoadingScreen />
+  if (current && current !== stage && stagePaths[current]) return <Navigate to={stagePaths[current]} replace />
+  return children
+}
+
+function HomeRedirect() {
+  const [path, setPath] = useState(null)
+  useEffect(() => { currentStagePath().then(setPath).catch(() => setPath('/resume')) }, [])
+  return path ? <Navigate to={path} replace /> : <LoadingScreen />
+}
+
 function CameraProvider({ children }) {
   const [stream, setStream] = useState(null)
   const [cameraError, setCameraError] = useState('')
@@ -108,21 +146,31 @@ function AuthPage() {
   const [form, setForm] = useState({ name: '', email: '', password: '' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [slow, setSlow] = useState(false)
+  const [notice] = useState(() => {
+    const message = sessionStorage.getItem('verity_notice')
+    sessionStorage.removeItem('verity_notice')
+    return message || ''
+  })
   const navigate = useNavigate()
 
   async function submit(event) {
     event.preventDefault()
     setError('')
     setBusy(true)
+    // The free server sleeps when idle and can take up to a minute to wake.
+    const timer = setTimeout(() => setSlow(true), 5000)
     try {
       const path = mode === 'login' ? '/auth/login' : '/auth/register'
       const payload = mode === 'login' ? { email: form.email, password: form.password } : form
       const { data } = await api.post(path, payload)
       saveSession(data)
-      navigate('/resume')
+      navigate(await currentStagePath().catch(() => '/resume'), { replace: true })
     } catch (err) {
-      setError(err.response?.data?.error || 'Unable to connect to the server.')
+      setError(err.response?.data?.error || 'Unable to connect to the server. Wait a moment and try again.')
     } finally {
+      clearTimeout(timer)
+      setSlow(false)
       setBusy(false)
     }
   }
@@ -138,11 +186,13 @@ function AuthPage() {
           <button className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Sign In</button>
           <button className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Create Account</button>
         </div>
+        {notice && <p className="notice">{notice}</p>}
         <form onSubmit={submit}>
           {mode === 'register' && <label>Full name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>}
           <label>Email address<input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required /></label>
           <label>Password<div className="password-field"><input type={showPassword ? 'text' : 'password'} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required /><button type="button" onClick={() => setShowPassword(!showPassword)}>{showPassword ? 'Hide' : 'Show'}</button></div></label>
           {error && <p className="error">{error}</p>}
+          {slow && <p className="notice">The server is waking up. This can take up to a minute the first time.</p>}
           <button className="primary" type="submit" disabled={busy}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}</button>
         </form>
       </section>
@@ -209,6 +259,7 @@ function ResumePage() {
       const result = await api.get('/workflow')
       setProgress(result.data)
     } catch (err) {
+      if (err.response?.status === 410) setResume(null)
       setError(err.response?.data?.error || 'Resume analysis failed.')
     } finally {
       setBusy(false)
@@ -422,8 +473,9 @@ function CodingPage() {
   return <AssessmentLayout title="Coding Round" module="MODULE 03">
     <div className="coding-camera"><CameraPreview /><span>{cameraLoading ? 'Requesting camera access…' : cameraReady ? 'Camera remains active from Aptitude.' : cameraError || 'Camera access is required to continue.'}</span>{!cameraReady && <button className="secondary-button" onClick={() => startCamera().catch((err) => setError(err.message))}>Reconnect camera</button>}</div>
     {!attempt ? <section className="panel"><h3>Configure coding round</h3><label>Programming language<select value={language} onChange={(e) => setLanguage(e.target.value)}>{['Python 3', 'C', 'C++', 'Java', 'JavaScript', 'SQL'].map((l) => <option key={l}>{l}</option>)}</select></label>{error && <p className="error">{error}</p>}<button className="primary" disabled={!cameraReady || cameraLoading || busy} onClick={start}>{busy ? 'Starting...' : 'Start Coding'}</button></section> :
+      finalResult && finalResult.scored === false ? <section className="panel"><h3>Coding round submitted</h3><p className="notice">{finalResult.message}</p><button className="primary" onClick={() => navigate('/interview')}>Continue to Interview</button></section> :
       finalResult ? <section className="panel"><h3>Coding round submitted</h3><div className="score-grid"><article><strong>{finalResult.score}%</strong><span>Final score</span></article><article><strong>{finalResult.passed_tests}/{finalResult.total_tests}</strong><span>Test cases passed</span></article><article><strong>{finalResult.questions_passed}/{finalResult.questions}</strong><span>Questions solved</span></article></div>{finalResult.results.map((question) => <article className="coding-result-question" key={question.question_id}><h4>{question.title}: {question.passed}/{question.total} tests passed</h4>{question.test_results.map((test) => <TestResult key={test.id} result={test} />)}</article>)}<button className="primary" onClick={() => navigate('/interview')}>Continue to Interview</button></section> :
-        <section className="panel"><h3>{attempt.questions.length} questions · {language}</h3><nav className="coding-question-tabs" aria-label="Coding questions">{attempt.questions.map((question, index) => <button type="button" className={index === activeQuestionIndex ? 'active' : ''} key={question.id} onClick={() => setActiveQuestionIndex(index)}>{index + 1}. {question.title}</button>)}</nav><h3>{activeQuestion.title}</h3><p>{activeQuestion.description}</p><div className="analysis-columns">{['input_format', 'output_format', 'constraints'].map((key) => <article key={key}><h4>{key.replace('_', ' ')}</h4>{activeQuestion[key]}</article>)}</div><h4>Visible test cases</h4><div className="coding-test-cases">{activeQuestion.visible_test_cases.map((test) => <article key={test.id}><h5>{test.id}</h5><p><strong>Input</strong><pre>{test.input}</pre></p><p><strong>Expected output</strong><pre>{test.expected_output}</pre></p></article>)}</div><label>Source code<textarea rows="16" value={activeSource} onChange={(e) => updateSource(e.target.value)} spellCheck="false" /></label>{error && <p className="error">{error}</p>}<button className="primary" disabled={!cameraReady || busy || !activeSource.trim()} onClick={run}>{busy ? 'Executing...' : 'Run Code'}</button>{results[activeQuestion.id] && <section className="coding-results"><h4>Run results · {results[activeQuestion.id].passed}/{results[activeQuestion.id].total} visible tests passed</h4>{results[activeQuestion.id].test_results.map((test) => <TestResult key={test.id} result={test} />)}</section>}<button className="secondary-button" disabled={!cameraReady || busy} onClick={submit}>{busy ? 'Evaluating...' : 'Submit Coding Round'}</button></section>}
+        <section className="panel"><h3>{attempt.questions.length} questions · {language}</h3><nav className="coding-question-tabs" aria-label="Coding questions">{attempt.questions.map((question, index) => <button type="button" className={index === activeQuestionIndex ? 'active' : ''} key={question.id} onClick={() => setActiveQuestionIndex(index)}>{index + 1}. {question.title}</button>)}</nav><h3>{activeQuestion.title}</h3><p>{activeQuestion.description}</p><div className="analysis-columns">{['input_format', 'output_format', 'constraints'].map((key) => <article key={key}><h4>{key.replace('_', ' ')}</h4>{activeQuestion[key]}</article>)}</div><h4>Visible test cases</h4><div className="coding-test-cases">{activeQuestion.visible_test_cases.map((test) => <article key={test.id}><h5>{test.id}</h5><p><strong>Input</strong><pre>{test.input}</pre></p><p><strong>Expected output</strong><pre>{test.expected_output}</pre></p></article>)}</div>{attempt.runner_available === false && <p className="notice">Code can't be run on this site yet, so there are no test results. Write your answer to each question and submit; this round won't count toward your score.</p>}<label>Source code<textarea rows="16" value={activeSource} onChange={(e) => updateSource(e.target.value)} spellCheck="false" /></label>{error && <p className="error">{error}</p>}{attempt.runner_available !== false && <button className="primary" disabled={!cameraReady || busy || !activeSource.trim()} onClick={run}>{busy ? 'Executing...' : 'Run Code'}</button>}{results[activeQuestion.id] && <section className="coding-results"><h4>Run results · {results[activeQuestion.id].passed}/{results[activeQuestion.id].total} visible tests passed</h4>{results[activeQuestion.id].test_results.map((test) => <TestResult key={test.id} result={test} />)}</section>}<button className="secondary-button" disabled={!cameraReady || busy} onClick={submit}>{busy ? 'Evaluating...' : 'Submit Coding Round'}</button></section>}
   </AssessmentLayout>
 }
 
@@ -440,28 +492,47 @@ function TestResult({ result }) {
   </article>
 }
 
+const INTERVIEW_QUESTIONS = 5
+
+function ListBlock({ title, items, empty }) {
+  return <article><h4>{title}</h4>{items?.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>{empty || 'Nothing to show.'}</p>}</article>
+}
+
 function InterviewPage() {
   const navigate = useNavigate()
   const [interviewer, setInterviewer] = useState('female')
-  const [mode, setMode] = useState('text')
   const [session, setSession] = useState(null)
   const [answer, setAnswer] = useState('')
   const [question, setQuestion] = useState('')
+  const [questionNumber, setQuestionNumber] = useState(1)
   const [evaluation, setEvaluation] = useState(null)
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
   async function start() {
-    try { setError(''); const { data } = await api.post('/interview/start', { interviewer, mode }); setSession(data); setQuestion(data.question) }
+    setBusy(true)
+    try { setError(''); const { data } = await api.post('/interview/start', { interviewer, mode: 'text' }); setSession(data); setQuestion(data.question); setQuestionNumber(data.question_number || 1); setInterviewer(data.interviewer || interviewer) }
     catch (err) { setError(err.response?.data?.error || 'Unable to start interview.') }
+    finally { setBusy(false) }
   }
   async function respond(event) {
     event.preventDefault()
-    try { const { data } = await api.post(`/interview/${session.session_id}/answer`, { answer }); setAnswer(''); if (data.complete) setEvaluation(data.evaluation); else setQuestion(data.question) }
+    if (answer.trim().length < 3) return setError('Write an answer before continuing.')
+    setBusy(true)
+    try {
+      setError('')
+      const { data } = await api.post(`/interview/${session.session_id}/answer`, { answer })
+      setAnswer('')
+      if (data.complete) setEvaluation(data.evaluation)
+      else { setQuestion(data.question); setQuestionNumber((n) => Math.min(n + 1, INTERVIEW_QUESTIONS)) }
+    }
     catch (err) { setError(err.response?.data?.error || 'Unable to process interview answer.') }
+    finally { setBusy(false) }
   }
+  const isLast = questionNumber >= INTERVIEW_QUESTIONS
   return <AssessmentLayout title="AI Interview" module="MODULE 04">
-    {!session ? <section className="panel"><h3>Select interview format</h3><label>Interviewer<select value={interviewer} onChange={(e) => setInterviewer(e.target.value)}><option value="female">Female AI Interviewer</option><option value="male">Male AI Interviewer</option></select></label><label>Answer mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="text">Text</option><option value="voice">Voice</option></select></label>{error && <p className="error">{error}</p>}<button className="primary" onClick={start}>Start Interview</button></section> :
-      evaluation ? <section className="panel"><h3>Interview complete</h3><pre>{JSON.stringify(evaluation, null, 2)}</pre><button className="primary" onClick={() => navigate('/behaviour')}>Continue to Behaviour Analysis</button></section> :
-        <section className="panel"><div className={`avatar ${interviewer}`}>{interviewer === 'female' ? 'Ava' : 'Noah'}</div><h3>{question}</h3>{mode === 'text' ? <form onSubmit={respond}><label>Your answer<textarea rows="8" value={answer} onChange={(e) => setAnswer(e.target.value)} /></label>{error && <p className="error">{error}</p>}<button className="primary">Submit Answer</button></form> : <p>Voice capture is not available in this build. Choose text mode to continue.</p>}</section>}
+    {!session ? <section className="panel"><h3>Choose your interviewer</h3><p>You'll answer {INTERVIEW_QUESTIONS} questions in writing. Each follow-up is based on your last answer.</p><label>Interviewer<select value={interviewer} onChange={(e) => setInterviewer(e.target.value)}><option value="female">Ava</option><option value="male">Noah</option></select></label>{error && <p className="error">{error}</p>}<button className="primary" disabled={busy} onClick={start}>{busy ? 'Preparing your first question…' : 'Start Interview'}</button></section> :
+      evaluation ? <section className="panel"><span className="success">Interview complete</span><h3>Your interview results</h3><div className="score-grid"><article><strong>{evaluation.technical_score}</strong><span>Technical</span></article><article><strong>{evaluation.hr_score}</strong><span>HR</span></article><article><strong>{evaluation.communication_score}</strong><span>Communication</span></article></div><div className="analysis-columns"><ListBlock title="Strengths" items={evaluation.strengths} /><ListBlock title="To improve" items={evaluation.improvements} /></div><button className="primary" onClick={() => navigate('/behaviour')}>Continue to Behaviour Analysis</button></section> :
+        <section className="panel"><div className={`avatar ${interviewer}`}>{interviewer === 'female' ? 'Ava' : 'Noah'}</div><span className="step-number">Question {questionNumber} of {INTERVIEW_QUESTIONS}</span><h3>{question}</h3><form onSubmit={respond}><label>Your answer<textarea rows="8" value={answer} disabled={busy} onChange={(e) => setAnswer(e.target.value)} /></label>{error && <p className="error">{error}</p>}<button className="primary" disabled={busy}>{busy ? (isLast ? 'Scoring your interview…' : 'Thinking of the next question…') : isLast ? 'Submit final answer' : 'Submit Answer'}</button></form></section>}
   </AssessmentLayout>
 }
 
@@ -469,22 +540,35 @@ function BehaviourPage() {
   const navigate = useNavigate()
   const [report, setReport] = useState(null)
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function probe(constraints) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints)
+      const found = { camera: stream.getVideoTracks().length > 0, microphone: stream.getAudioTracks().length > 0 }
+      stream.getTracks().forEach((track) => track.stop())
+      return found
+    } catch {
+      return null
+    }
+  }
   async function generate() {
+    setBusy(true)
     try {
       setError('')
       let camera = false
       let microphone = false
+      // A denied microphone or camera is recorded as unavailable instead of
+      // stopping the stage.
       if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
-        camera = stream.getVideoTracks().length > 0
-        microphone = stream.getAudioTracks().length > 0
-        stream.getTracks().forEach((track) => track.stop())
+        const found = await probe({ video: true, audio: true }) || await probe({ video: true }) || await probe({ audio: true })
+        if (found) ({ camera, microphone } = found)
       }
       const { data } = await api.post('/report/behaviour', { indicators: { camera_available: camera, microphone_available: microphone, face_visible_percentage: null, gaze_observations: [], speaking_seconds: null, hesitation_count: null } })
       setReport(data)
     } catch (err) { setError(err.response?.data?.error || 'Unable to generate behaviour report.') }
+    finally { setBusy(false) }
   }
-  return <AssessmentLayout title="Behaviour Analysis" module="MODULE 05"><section className="panel"><h3>Permitted interview indicators</h3><p>VERITY distinguishes observed indicators from interpretations. Facial and gaze indicators do not prove honesty or personality.</p>{error && <p className="error">{error}</p>}{report ? <><pre>{JSON.stringify(report, null, 2)}</pre><button className="primary" onClick={() => navigate('/rejection')}>Continue to Rejection Analysis</button></> : <button className="primary" onClick={generate}>Generate Behaviour Report</button>}</section></AssessmentLayout>
+  return <AssessmentLayout title="Behaviour Analysis" module="MODULE 05"><section className="panel"><h3>Permitted interview indicators</h3><p>VERITY distinguishes observed indicators from interpretations. Facial and gaze indicators do not prove honesty or personality.</p>{error && <p className="error">{error}</p>}{report ? <><div className="analysis-columns"><ListBlock title="What was observed" items={[`Camera: ${report.observations.camera_available ? 'available' : 'not available'}`, `Microphone: ${report.observations.microphone_available ? 'available' : 'not available'}`]} /><ListBlock title="Strengths" items={report.communication_feedback.strengths} /><ListBlock title="To improve" items={report.communication_feedback.areas_for_improvement} /></div><p className="notice">{report.communication_feedback.interpretation_note}</p><button className="primary" onClick={() => navigate('/rejection')}>Continue to Rejection Analysis</button></> : <button className="primary" disabled={busy} onClick={generate}>{busy ? 'Generating…' : 'Generate Behaviour Report'}</button>}</section></AssessmentLayout>
 }
 
 function ReportPage({ kind }) {
@@ -496,7 +580,21 @@ function ReportPage({ kind }) {
     try { setError(''); const { data } = await api.post(isRoadmap ? '/report/roadmap' : '/report/rejection'); setReport(data) }
     catch (err) { setError(err.response?.data?.error || 'Unable to generate report.') }
   }
-  return <AssessmentLayout title={isRoadmap ? 'Personalized Learning Roadmap' : 'Rejection Reason Analysis'} module={isRoadmap ? 'MODULE 07' : 'MODULE 06'}><section className="panel"><h3>{isRoadmap ? 'Create your learning plan' : 'Analyze potential improvement areas'}</h3>{error && <p className="error">{error}</p>}{report ? <><pre>{JSON.stringify(report, null, 2)}</pre><button className="primary" onClick={() => navigate(isRoadmap ? '/final' : '/roadmap')}>{isRoadmap ? 'Continue to Final Report' : 'Continue to Learning Roadmap'}</button></> : <button className="primary" onClick={generate}>{isRoadmap ? 'Generate Roadmap' : 'Generate Rejection Analysis'}</button>}</section></AssessmentLayout>
+  return <AssessmentLayout title={isRoadmap ? 'Personalized Learning Roadmap' : 'Rejection Reason Analysis'} module={isRoadmap ? 'MODULE 07' : 'MODULE 06'}><section className="panel"><h3>{isRoadmap ? 'Create your learning plan' : 'Analyze potential improvement areas'}</h3>{error && <p className="error">{error}</p>}{report ? <>{isRoadmap ? <RoadmapView roadmap={report} /> : <RejectionView report={report} />}<button className="primary" onClick={() => navigate(isRoadmap ? '/final' : '/roadmap')}>{isRoadmap ? 'Continue to Final Report' : 'Continue to Learning Roadmap'}</button></> : <button className="primary" onClick={generate}>{isRoadmap ? 'Generate Roadmap' : 'Generate Rejection Analysis'}</button>}</section></AssessmentLayout>
+}
+
+function RejectionView({ report }) {
+  return <><div className="analysis-columns"><ListBlock title="Possible reasons" items={report.possible_reasons} /><article><h4>Skills to build</h4>{report.recommendations?.length ? report.recommendations.map((item) => <span className="chip warning" key={item}>{item}</span>) : <p>No missing skills for this role.</p>}</article></div><p className="notice">{report.disclaimer}</p></>
+}
+
+function RoadmapView({ roadmap }) {
+  return <>
+    <div className="analysis-columns">
+      <article><h4>Skills to learn, in order</h4>{roadmap.skills?.length ? <ol>{roadmap.skills.map((item) => <li key={item.skill}><strong>{item.skill}</strong>: {item.topics.join(', ')}</li>)}</ol> : <p>Your resume already covers this role's core skills. Go deeper on projects.</p>}</article>
+      <ListBlock title="Weekly plan" items={roadmap.weekly_schedule} />
+      <ListBlock title="Assessment practice" items={[`Aptitude: ${roadmap.aptitude_gap}`, `Coding: ${roadmap.coding_gap}`]} />
+    </div>
+  </>
 }
 
 function FinalPage() {
@@ -514,7 +612,7 @@ function FinalPage() {
       URL.revokeObjectURL(url)
     } catch { setError('Unable to download PDF report.') }
   }
-  return <AssessmentLayout title="Final Performance Dashboard" module="MODULE 08"><section className="panel">{error && <p className="error">{error}</p>}{report && <><span className="success">Assessment complete</span><div className="score-grid"><article><strong>{report.overall_score}</strong><span>Overall score</span></article><article><strong>{report.job_role_readiness}%</strong><span>Role readiness</span></article></div><div className="analysis-columns">{Object.entries(report.scores).map(([name, value]) => <article key={name}><h4>{name.replaceAll('_', ' ')}</h4><strong>{value ?? 'Unavailable'}</strong></article>)}</div><button className="primary" style={{ maxWidth: 280 }} onClick={download}>Download PDF Report</button></>}</section></AssessmentLayout>
+  return <AssessmentLayout title="Final Performance Dashboard" module="MODULE 08"><section className="panel">{error && <p className="error">{error}</p>}{report && <><span className="success">Assessment complete</span><div className="score-grid"><article><strong>{report.overall_score}</strong><span>Overall score</span></article><article><strong>{report.job_role_readiness}%</strong><span>Role readiness</span></article></div><div className="analysis-columns">{Object.entries(report.scores).map(([name, value]) => <article key={name}><h4>{name.replaceAll('_', ' ')}</h4><strong>{value ?? 'Not scored'}</strong></article>)}</div><button className="primary" style={{ maxWidth: 280 }} onClick={download}>Download PDF Report</button></>}</section></AssessmentLayout>
 }
 
 function ProtectedRoute({ children }) {
@@ -524,16 +622,17 @@ function ProtectedRoute({ children }) {
 export default function App() {
   const hasToken = Boolean(localStorage.getItem('verity_token'))
   return <CameraProvider><BrowserRouter><Routes>
-    <Route path="/login" element={hasToken ? <Navigate to="/resume" replace /> : <AuthPage />} />
-    <Route path="/resume" element={<ProtectedRoute><ResumePage /></ProtectedRoute>} />
-    <Route path="/github" element={<Navigate to="/aptitude" replace />} />
-    <Route path="/aptitude" element={<ProtectedRoute><AptitudePage /></ProtectedRoute>} />
-    <Route path="/coding" element={<ProtectedRoute><CodingPage /></ProtectedRoute>} />
-    <Route path="/interview" element={<ProtectedRoute><InterviewPage /></ProtectedRoute>} />
-    <Route path="/behaviour" element={<ProtectedRoute><BehaviourPage /></ProtectedRoute>} />
-    <Route path="/rejection" element={<ProtectedRoute><ReportPage kind="rejection" /></ProtectedRoute>} />
-    <Route path="/roadmap" element={<ProtectedRoute><ReportPage kind="roadmap" /></ProtectedRoute>} />
-    <Route path="/final" element={<ProtectedRoute><FinalPage /></ProtectedRoute>} />
-    <Route path="*" element={<Navigate to={hasToken ? '/resume' : '/login'} replace />} />
+    <Route path="/login" element={hasToken ? <Navigate to="/" replace /> : <AuthPage />} />
+    <Route path="/" element={<ProtectedRoute><HomeRedirect /></ProtectedRoute>} />
+    <Route path="/resume" element={<ProtectedRoute><StageGate stage="resume_upload"><ResumePage /></StageGate></ProtectedRoute>} />
+    <Route path="/github" element={<Navigate to="/" replace />} />
+    <Route path="/aptitude" element={<ProtectedRoute><StageGate stage="aptitude"><AptitudePage /></StageGate></ProtectedRoute>} />
+    <Route path="/coding" element={<ProtectedRoute><StageGate stage="coding"><CodingPage /></StageGate></ProtectedRoute>} />
+    <Route path="/interview" element={<ProtectedRoute><StageGate stage="ai_interview"><InterviewPage /></StageGate></ProtectedRoute>} />
+    <Route path="/behaviour" element={<ProtectedRoute><StageGate stage="behaviour_analysis"><BehaviourPage /></StageGate></ProtectedRoute>} />
+    <Route path="/rejection" element={<ProtectedRoute><StageGate stage="rejection_analysis"><ReportPage kind="rejection" /></StageGate></ProtectedRoute>} />
+    <Route path="/roadmap" element={<ProtectedRoute><StageGate stage="learning_roadmap"><ReportPage kind="roadmap" /></StageGate></ProtectedRoute>} />
+    <Route path="/final" element={<ProtectedRoute><StageGate stage="final_dashboard"><FinalPage /></StageGate></ProtectedRoute>} />
+    <Route path="*" element={<Navigate to={hasToken ? '/' : '/login'} replace />} />
   </Routes></BrowserRouter></CameraProvider>
 }

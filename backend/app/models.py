@@ -35,6 +35,16 @@ class WorkflowProgress(db.Model):
     user = db.relationship("User", back_populates="workflow")
 
 
+class ResumeText(db.Model):
+    """Text pulled from an uploaded PDF, kept so analysis never depends on the
+    upload folder, which is wiped whenever the server restarts."""
+    __tablename__ = "resume_texts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    resume_id = db.Column(db.Integer, db.ForeignKey("resumes.id"), nullable=False, unique=True, index=True)
+    text = db.Column(db.Text, nullable=False)
+
+
 class Resume(db.Model):
     __tablename__ = "resumes"
 

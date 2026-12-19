@@ -10,4 +10,19 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+// An expired or invalid login used to leave pages failing silently. Send the
+// candidate back to sign in, and say why; their progress is kept on the server.
+api.interceptors.response.use((response) => response, (error) => {
+  const url = error.config?.url || ''
+  const status = error.response?.status
+  const tokenProblem = status === 401 || (status === 422 && error.response?.data?.msg)
+  if (tokenProblem && !url.startsWith('/auth/') && localStorage.getItem('verity_token')) {
+    localStorage.removeItem('verity_token')
+    localStorage.removeItem('verity_user')
+    sessionStorage.setItem('verity_notice', 'Your session ended. Sign in again to continue where you left off.')
+    if (window.location.pathname !== '/login') window.location.assign('/login')
+  }
+  return Promise.reject(error)
+})
+
 export default api

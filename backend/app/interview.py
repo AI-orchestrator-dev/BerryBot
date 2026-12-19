@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 
 import anthropic
 import requests
@@ -154,6 +155,32 @@ def anthropic_request(messages, temperature, api_key, model, api_url):
     return content, None
 
 
+_generation_check = {"at": 0.0, "result": None}
+
+
+def check_generation():
+    """Ask the model for one short reply. Returns "ok", "busy" or "failed".
+
+    The result is reused for ten minutes so this public check cannot be used to
+    burn through the provider's quota.
+    """
+    now = time.monotonic()
+    if _generation_check["result"] and now - _generation_check["at"] < 600:
+        return _generation_check["result"]
+    text, error = llm_request([
+        {"role": "system", "content": "Reply with one word."},
+        {"role": "user", "content": "Say ready."},
+    ])
+    if error == BUSY_ERROR:
+        result = "busy"
+    elif error or not (text or "").strip():
+        result = "failed"
+    else:
+        result = "ok"
+    _generation_check.update(at=now, result=result)
+    return result
+
+
 def check_llm():
     """Return "ok", "not_configured", "key_rejected", "model_unavailable" or "unreachable".
 
@@ -250,6 +277,7 @@ def start():
         return {
             "session_id": open_session.id,
             "question": open_session.questions[-1],
+            "question_number": len(open_session.questions),
             "interviewer": open_session.interviewer,
             "mode": open_session.mode,
         }
@@ -269,7 +297,7 @@ def start():
     session = InterviewSession(user_id=user_id, interviewer=interviewer, mode=mode, questions=[question.strip()])
     db.session.add(session)
     db.session.commit()
-    return {"session_id": session.id, "question": question.strip(), "interviewer": interviewer, "mode": mode}
+    return {"session_id": session.id, "question": question.strip(), "question_number": 1, "interviewer": interviewer, "mode": mode}
 
 
 @interview_bp.post("/<int:session_id>/answer")

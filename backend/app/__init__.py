@@ -30,7 +30,9 @@ def create_app(test_config=None):
         SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JWT_SECRET_KEY=os.getenv("JWT_SECRET_KEY", ""),
-        JWT_ACCESS_TOKEN_EXPIRES=3600,
+        # The full assessment can take a few hours; a one-hour token logged
+        # candidates out partway through.
+        JWT_ACCESS_TOKEN_EXPIRES=8 * 3600,
         UPLOAD_FOLDER=os.getenv(
             "UPLOAD_FOLDER",
             os.path.join(app.instance_path, "resumes"),
@@ -95,10 +97,16 @@ def create_app(test_config=None):
     def ai_health():
         # Checks that the configured Anthropic key and model work, using a free
         # model lookup (no tokens). Never returns the key or provider details.
-        from .interview import check_llm
+        from flask import request
+
+        from .interview import check_generation, check_llm
 
         status = check_llm()
-        return {"ai": status}, 200 if status == "ok" else 503
+        body = {"ai": status}
+        if status == "ok" and request.args.get("generate") == "1":
+            body["generation"] = check_generation()
+        healthy = status == "ok" and body.get("generation", "ok") == "ok"
+        return body, 200 if healthy else 503
 
     with app.app_context():
         db.create_all()

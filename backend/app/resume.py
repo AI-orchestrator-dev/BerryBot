@@ -9,7 +9,7 @@ from pypdf import PdfReader
 from werkzeug.utils import secure_filename
 
 from . import db
-from .models import Resume, ResumeAnalysis, User
+from .models import Resume, ResumeAnalysis, ResumeText, User
 from .workflow import complete_user_stage, is_stage_open
 
 resume_bp = Blueprint("resume", __name__)
@@ -29,7 +29,8 @@ ROLE_SKILLS = {
 def extract_text(path):
     try:
         reader = PdfReader(path)
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        return text.replace("\x00", "")
     except Exception as exc:
         raise ValueError("The uploaded PDF could not be read.") from exc
 
@@ -56,7 +57,41 @@ def extract_skills(text):
         "data structures", "algorithms", "rest api", "terraform", "linux", "testing",
     }
     lowered = text.lower()
-    return sorted(skill for skill in skills if skill in lowered)
+    aliases = {
+        "sql": ["postgresql", "mysql", "sqlite", "t-sql", "pl/sql"],
+        "node": ["nodejs"],
+        "aws": ["amazon web services"],
+        "machine learning": ["ml"],
+    }
+    found = set()
+    for skill, names in aliases.items():
+        if any(re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", lowered) for name in names):
+            found.add(skill)
+    # Match whole words only, so "Springfield" is not read as "spring" and
+    # "JavaScript" is not read as "java".
+    found.update(
+        skill for skill in skills
+        if re.search(r"(?<![a-z0-9])" + re.escape(skill) + r"s?(?![a-z0-9])", lowered)
+    )
+    return sorted(found)
+
+
+def resume_suggestions(text, matching, missing):
+    suggestions = []
+    if missing:
+        suggestions.append(
+            "Add evidence of " + ", ".join(missing[:4]) + " (a project, course or work example) if you have it."
+        )
+    if not re.search(r"\d", text):
+        suggestions.append("Add measurable outcomes to your bullet points, such as time saved or users served.")
+    else:
+        suggestions.append("Lead each bullet point with a result and a number where you can.")
+    if len(text) < 1200:
+        suggestions.append("Your resume is short. Describe two or three projects in more detail.")
+    if matching:
+        suggestions.append("Keep " + ", ".join(matching[:3]) + " near the top, since they match this role.")
+    suggestions.append("Use keywords from the job description you are applying for.")
+    return suggestions[:5]
 
 
 @resume_bp.post("/upload")
@@ -83,6 +118,9 @@ def upload():
         os.remove(path)
         return {"error": str(exc)}, 400
     github_url = extract_github_url(text)
+    if not text.strip():
+        os.remove(path)
+        return {"error": "No text could be read from this PDF. Upload a PDF made from a document, not a scanned image."}, 400
 
     resume = Resume(
         user_id=user_id,
@@ -94,6 +132,8 @@ def upload():
         github_url=github_url,
     )
     db.session.add(resume)
+    db.session.flush()
+    db.session.add(ResumeText(resume_id=resume.id, text=text))
     db.session.commit()
     return {"resume": {
         "id": resume.id,
@@ -122,11 +162,15 @@ def analyze():
         return {"error": "Your resume stage is already complete."}, 409
 
     resume.job_role = job_role
-    path = os.path.join(current_app.config["UPLOAD_FOLDER"], resume.stored_filename)
-    try:
-        text = extract_text(path)
-    except ValueError as exc:
-        return {"error": str(exc)}, 400
+    stored = ResumeText.query.filter_by(resume_id=resume.id).first()
+    if stored:
+        text = stored.text
+    else:
+        path = os.path.join(current_app.config["UPLOAD_FOLDER"], resume.stored_filename)
+        try:
+            text = extract_text(path)
+        except (ValueError, FileNotFoundError):
+            return {"error": "Your uploaded file is no longer available. Upload your resume again."}, 410
     extracted_skills = extract_skills(text)
     required = ROLE_SKILLS.get(job_role, ["problem solving", "communication", "git", "testing"])
     matching = sorted(set(extracted_skills).intersection(required))
@@ -148,11 +192,7 @@ def analyze():
         missing_skills=missing,
         strong_skills=matching,
         weak_skills=missing[:3],
-        suggestions=[
-            "Use role-specific keywords from the selected job description.",
-            "Add measurable outcomes to project and experience bullet points.",
-            "Include a direct GitHub repository link in a prominent contact section.",
-        ],
+        suggestions=resume_suggestions(text, matching, missing),
     )
     # Re-analyzing a resume updates its analysis instead of inserting a duplicate row.
     for field, value in analysis_values.items():

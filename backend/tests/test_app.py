@@ -309,7 +309,8 @@ def test_coding_run_reports_compile_errors_and_missing_configuration(client, mon
         json={"question_id": question["id"], "source_code": "print('broken')"},
     )
     assert missing_configuration.status_code == 503
-    assert "JUDGE0_API_KEY" in missing_configuration.get_json()["error"]
+    assert "code runner is not set up" in missing_configuration.get_json()["error"]
+    assert "JUDGE0_API_KEY" not in missing_configuration.get_json()["error"]
 
     configure_judge0(
         monkeypatch,
