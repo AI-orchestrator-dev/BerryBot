@@ -1,0 +1,43 @@
+# VERITY fixes (19 December 2026)
+
+Fixes from the VERITY audit report. Backend tests: 20 of 20 pass (8 existing, 12 new). The frontend builds with no errors.
+
+## Before you run it
+
+- **`JWT_SECRET_KEY` is now required.** The backend refuses to start without a random value of at least 32 characters. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and put it in `backend/.env`.
+- **`run.py` now listens on 127.0.0.1 with debug off.** Set `FLASK_DEBUG=1` in `backend/.env` only on your own machine.
+- **CORS is limited** to `http://localhost:5173` and `http://127.0.0.1:5173`. Set `CORS_ORIGINS` for any other frontend address.
+- **`backend/instance/` is not in this zip.** It held a local database and two people's resumes. Keep it out of every zip and repository you share.
+
+## Security fixes
+
+1. Removed the default JWT secret (`development-only-change-me`); tokens could be forged with it. (`app/__init__.py`)
+2. Debug mode and network-wide listening are off by default. (`run.py`)
+3. Removed `POST /api/workflow/complete/<stage>`, which let candidates mark any stage done. Only the server completes a stage now, after a real result. (`app/workflow.py`)
+4. Aptitude: one attempt per candidate. Reloading resumes the open attempt, and a `terminated` submit is final, so the answer key in the review can no longer be used for a retake. (`app/assessments.py`)
+5. Every stage endpoint now checks the stage order: GitHub verify, aptitude, coding, interview start, behaviour, rejection, roadmap and final. Locked stages return 403 instead of crashing. (`app/workflow.py`, `app/__init__.py` and each module)
+6. GitHub: the profile must match the GitHub link on the candidate's resume, forks are not scored, and one API call is made instead of one per repository. (`app/github.py`)
+7. Interview: the transcript is passed to the evaluator as marked data with an instruction to ignore requests inside it; the score JSON is parsed safely; answers are capped at 5,000 characters; an unfinished interview resumes instead of starting a new paid one. (`app/interview.py`)
+8. Provider errors (LLM, GitHub) are logged on the server and no longer shown to candidates. Unexpected errors return a plain JSON message, not a traceback. (`app/interview.py`, `app/github.py`, `app/__init__.py`)
+9. Login: 10 failed tries for one email from one address in 15 minutes blocks further tries for 15 minutes. Stricter email and name checks at registration. (`app/auth.py`, new `app/ratelimit.py`)
+10. Google login requires a verified Google email and no longer attaches itself to an existing password account. (`app/auth.py`)
+11. Coding submit no longer returns hidden test inputs or outputs; the frontend shows "hidden test" for them. Unsupported languages are rejected when the round starts. (`app/assessments.py`, `frontend/src/App.jsx`)
+12. Proctoring events and behaviour indicators are checked for shape and size before they are saved. (`app/assessments.py`, `app/reports.py`)
+
+## Bug fixes
+
+- Analyzing a resume after the stage is complete returns 409 instead of a 500 crash. Uploads are also closed once the stage is complete, so later scores can't be changed. (`app/resume.py`)
+- A 6th interview answer returns 409 instead of a 500 crash. (`app/interview.py`)
+- Rejection analysis, roadmap and the final report use the newest finished attempt, so an unfinished attempt no longer crashes them. (`app/reports.py`)
+- Reloading the final dashboard returns the saved report and keeps progress at 100% (it used to climb to 111%, 122%, ...). The PDF needs the dashboard to be opened first. (`app/reports.py`, `app/workflow.py`)
+- Replaced deprecated `User.query.get` and `datetime.utcnow`, and removed a hard-coded stage count.
+
+## Not changed yet
+
+- **GitHub ownership is still not proven.** Matching the resume link stops casual misuse, but real proof needs GitHub sign-in (OAuth) or a code the candidate posts in a gist.
+- **Fixed question banks.** The 30 aptitude questions and 3 coding problems are the same for everyone, so answers can be passed between candidates. A larger, rotating bank is needed.
+- **Proctoring and behaviour analysis are still self-reported by the browser** and don't affect scores.
+- **Judge0 runs are still sequential inside the request.** Batch submissions or a background worker would make the coding submit faster.
+- **Login limiting is per server process.** With several workers or servers, move it to a shared store (for example Flask-Limiter with Redis).
+- No real database migrations yet (`backend/migrations/` is empty), and `App.jsx` is still one large file.
+- Not tested here: Google login, MySQL, and the real Judge0, LLM and GitHub services (local stand-ins and mocks were used).
