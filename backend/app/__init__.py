@@ -64,7 +64,6 @@ def create_app(test_config=None):
     from .auth import auth_bp
     from .workflow import workflow_bp
     from .resume import resume_bp
-    from .github import github_bp
     from .assessments import assessments_bp
     from .interview import interview_bp
     from .reports import reports_bp
@@ -72,7 +71,6 @@ def create_app(test_config=None):
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(workflow_bp, url_prefix="/api/workflow")
     app.register_blueprint(resume_bp, url_prefix="/api/resume")
-    app.register_blueprint(github_bp, url_prefix="/api/github")
     app.register_blueprint(assessments_bp, url_prefix="/api/assessment")
     app.register_blueprint(interview_bp, url_prefix="/api/interview")
     app.register_blueprint(reports_bp, url_prefix="/api/report")

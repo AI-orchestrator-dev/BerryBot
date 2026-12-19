@@ -9,7 +9,7 @@ from reportlab.pdfgen import canvas
 from . import db
 from .models import (
     AptitudeAttempt, BehaviourAnalysis, CodingAttempt, FinalReport,
-    GithubVerification, InterviewSession, LearningRoadmap,
+    InterviewSession, LearningRoadmap,
     RejectionAnalysis, Resume, ResumeAnalysis, User,
 )
 from .workflow import complete_user_stage, require_stage
@@ -80,7 +80,6 @@ def rejection():
     require_stage(user, "rejection_analysis", "Complete Behaviour Analysis before Rejection Analysis.")
     resume = latest(Resume, user_id)
     analysis = resume.analysis if resume else None
-    github = latest(GithubVerification, user_id)
     aptitude = latest_completed(AptitudeAttempt, user_id)
     coding = latest_completed(CodingAttempt, user_id)
     interview = latest_completed(InterviewSession, user_id)
@@ -89,8 +88,6 @@ def rejection():
         reasons.append("The resume-to-role skill match is below 70%.")
     if analysis and analysis.missing_skills:
         reasons.append("Missing role-specific skills: " + ", ".join(analysis.missing_skills[:5]) + ".")
-    if github and github.verification_score < 60:
-        reasons.append("GitHub project evidence is limited or incomplete.")
     if aptitude and aptitude.score < 60:
         reasons.append("Aptitude performance requires improvement.")
     if coding and coding.score < 60:
@@ -166,7 +163,6 @@ def final_report():
     require_stage(user, "final_dashboard", "Complete the learning roadmap before the final dashboard.")
     resume = latest(Resume, user_id)
     analysis = resume.analysis if resume else None
-    github = latest(GithubVerification, user_id)
     aptitude = latest_completed(AptitudeAttempt, user_id)
     coding = latest_completed(CodingAttempt, user_id)
     interview = latest_completed(InterviewSession, user_id)
@@ -177,7 +173,6 @@ def final_report():
     scores = {
         "resume_ats": analysis.ats_score if analysis else None,
         "role_match": analysis.role_match_score if analysis else None,
-        "github_verification": github.verification_score if github else None,
         "aptitude": aptitude.score if aptitude else None,
         "coding": coding.score if coding else None,
         "technical_interview": interview.technical_score if interview else None,
@@ -185,9 +180,9 @@ def final_report():
         "communication": interview.communication_score if interview else None,
     }
     weights = {
-        "resume_ats": 0.12, "role_match": 0.12, "github_verification": 0.10,
-        "aptitude": 0.12, "coding": 0.18, "technical_interview": 0.16,
-        "hr_interview": 0.10, "communication": 0.10,
+        "resume_ats": 0.13, "role_match": 0.14,
+        "aptitude": 0.14, "coding": 0.20, "technical_interview": 0.17,
+        "hr_interview": 0.11, "communication": 0.11,
     }
     available = [(key, value, weights[key]) for key, value in scores.items() if value is not None]
     overall = round(sum(value * weight for _, value, weight in available) / sum(weight for _, _, weight in available)) if available else 0

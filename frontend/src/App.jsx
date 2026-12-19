@@ -221,36 +221,9 @@ function ResumePage() {
       {!analysis ? <div className="module-grid">
         <section className="panel"><span className="step-number">01</span><h3>Upload your resume</h3><p>PDF format, up to 10 MB.</p><form onSubmit={upload}><label className="dropzone"><input type="file" accept=".pdf,application/pdf" onChange={(e) => setFile(e.target.files[0])} /><strong>{file ? file.name : 'Choose PDF resume'}</strong><span>{file ? `${Math.round(file.size / 1024)} KB` : 'or drag and drop'}</span></label><button className="primary" disabled={busy}>{busy ? 'Uploading...' : 'Upload Resume'}</button></form>{resume && <p className="success">✓ {resume.filename} uploaded</p>}</section>
         <section className="panel"><span className="step-number">02</span><h3>Select target role</h3><p>We will match your profile against this role.</p><label>Desired job role<select value={role} onChange={(e) => setRole(e.target.value)}><option value="">Choose a role</option>{roles.map((item) => <option key={item}>{item}</option>)}</select></label>{role === 'Other' && <label>Custom role<input value={customRole} onChange={(e) => setCustomRole(e.target.value)} /></label>}{error && <p className="error">{error}</p>}<button className="primary" disabled={!resume || busy} onClick={analyze}>{busy ? 'Analyzing...' : 'Analyze Resume'}</button></section>
-      </div> : <section className="panel analysis"><span className="success">Analysis complete</span><h3>Resume evaluation</h3><div className="score-grid"><article><strong>{analysis.ats_score}</strong><span>ATS score</span></article><article><strong>{analysis.role_match_score}</strong><span>Role match</span></article></div><div className="analysis-columns"><article><h4>Matching skills</h4>{analysis.matching_skills.map((item) => <span className="chip" key={item}>{item}</span>)}</article><article><h4>Skills to improve</h4>{analysis.missing_skills.map((item) => <span className="chip warning" key={item}>{item}</span>)}</article><article><h4>Suggestions</h4><ul>{analysis.suggestions.map((item) => <li key={item}>{item}</li>)}</ul></article></div><button className="primary" onClick={() => navigate('/github')}>Continue to GitHub Verification</button></section>}
+      </div> : <section className="panel analysis"><span className="success">Analysis complete</span><h3>Resume evaluation</h3><div className="score-grid"><article><strong>{analysis.ats_score}</strong><span>ATS score</span></article><article><strong>{analysis.role_match_score}</strong><span>Role match</span></article></div><div className="analysis-columns"><article><h4>Matching skills</h4>{analysis.matching_skills.map((item) => <span className="chip" key={item}>{item}</span>)}</article><article><h4>Skills to improve</h4>{analysis.missing_skills.map((item) => <span className="chip warning" key={item}>{item}</span>)}</article><article><h4>Suggestions</h4><ul>{analysis.suggestions.map((item) => <li key={item}>{item}</li>)}</ul></article></div><button className="primary" onClick={() => navigate('/aptitude')}>Continue to Aptitude</button></section>}
     </section></main>
   )
-}
-
-function GithubPage() {
-  const navigate = useNavigate()
-  const [githubUrl, setGithubUrl] = useState('')
-  const [report, setReport] = useState(null)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  async function verify(event) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      const { data } = await api.post('/github/verify', { github_url: githubUrl })
-      setReport(data)
-    } catch (err) {
-      setError(err.response?.data?.error || 'GitHub verification is unavailable.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return <AssessmentLayout title="GitHub Project Verification" module="MODULE 02">
-    {!report ? <section className="panel" style={{ maxWidth: 720 }}><span className="step-number">VERIFY</span><h3>Confirm projects on GitHub</h3><p>VERITY extracts your profile from your resume. Provide a URL only if it was not found or is outdated.</p><form onSubmit={verify}><label>GitHub profile URL<input type="url" placeholder="https://github.com/username" value={githubUrl} onChange={(e) => setGithubUrl(e.target.value)} /></label>{error && <p className="error">{error}</p>}<button className="primary" disabled={busy}>{busy ? 'Verifying repositories...' : 'Verify GitHub Projects'}</button></form></section> :
-      <section className="panel analysis"><span className="success">GitHub verification complete</span><h3>@{report.username}</h3><div className="score-grid"><article><strong>{report.verification_score}</strong><span>Evidence score</span></article></div><div className="analysis-columns">{report.projects.map((project) => <article key={project.url}><h4>{project.name}</h4><p>{project.status.replaceAll('_', ' ')}</p><p>Confidence: {project.confidence}%</p><a href={project.url} target="_blank" rel="noreferrer">View repository</a></article>)}</div><button className="primary" onClick={() => navigate('/aptitude')}>Continue to Aptitude</button></section>}
-  </AssessmentLayout>
 }
 
 function AptitudePage() {
@@ -349,7 +322,7 @@ function AptitudePage() {
     await beginRound()
   }
 
-  return <AssessmentLayout title="Aptitude Round" module="MODULE 03">
+  return <AssessmentLayout title="Aptitude Round" module="MODULE 02">
     {!result && <section className="panel aptitude-panel">
       <div className="aptitude-camera-column"><CameraPreview /><p className="camera-disclosure">Camera access is required and remains active during Aptitude and Coding. It is not recorded or stored by this page.</p></div>
       <div className="aptitude-content">
@@ -446,7 +419,7 @@ function CodingPage() {
     } catch (err) { setError(err.response?.data?.error || 'Unable to submit Coding.') }
     finally { setBusy(false) }
   }
-  return <AssessmentLayout title="Coding Round" module="MODULE 04">
+  return <AssessmentLayout title="Coding Round" module="MODULE 03">
     <div className="coding-camera"><CameraPreview /><span>{cameraLoading ? 'Requesting camera access…' : cameraReady ? 'Camera remains active from Aptitude.' : cameraError || 'Camera access is required to continue.'}</span>{!cameraReady && <button className="secondary-button" onClick={() => startCamera().catch((err) => setError(err.message))}>Reconnect camera</button>}</div>
     {!attempt ? <section className="panel"><h3>Configure coding round</h3><label>Programming language<select value={language} onChange={(e) => setLanguage(e.target.value)}>{['Python 3', 'C', 'C++', 'Java', 'JavaScript', 'SQL'].map((l) => <option key={l}>{l}</option>)}</select></label>{error && <p className="error">{error}</p>}<button className="primary" disabled={!cameraReady || cameraLoading || busy} onClick={start}>{busy ? 'Starting...' : 'Start Coding'}</button></section> :
       finalResult ? <section className="panel"><h3>Coding round submitted</h3><div className="score-grid"><article><strong>{finalResult.score}%</strong><span>Final score</span></article><article><strong>{finalResult.passed_tests}/{finalResult.total_tests}</strong><span>Test cases passed</span></article><article><strong>{finalResult.questions_passed}/{finalResult.questions}</strong><span>Questions solved</span></article></div>{finalResult.results.map((question) => <article className="coding-result-question" key={question.question_id}><h4>{question.title}: {question.passed}/{question.total} tests passed</h4>{question.test_results.map((test) => <TestResult key={test.id} result={test} />)}</article>)}<button className="primary" onClick={() => navigate('/interview')}>Continue to Interview</button></section> :
@@ -485,7 +458,7 @@ function InterviewPage() {
     try { const { data } = await api.post(`/interview/${session.session_id}/answer`, { answer }); setAnswer(''); if (data.complete) setEvaluation(data.evaluation); else setQuestion(data.question) }
     catch (err) { setError(err.response?.data?.error || 'Unable to process interview answer.') }
   }
-  return <AssessmentLayout title="AI Interview" module="MODULE 05">
+  return <AssessmentLayout title="AI Interview" module="MODULE 04">
     {!session ? <section className="panel"><h3>Select interview format</h3><label>Interviewer<select value={interviewer} onChange={(e) => setInterviewer(e.target.value)}><option value="female">Female AI Interviewer</option><option value="male">Male AI Interviewer</option></select></label><label>Answer mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="text">Text</option><option value="voice">Voice</option></select></label>{error && <p className="error">{error}</p>}<button className="primary" onClick={start}>Start Interview</button></section> :
       evaluation ? <section className="panel"><h3>Interview complete</h3><pre>{JSON.stringify(evaluation, null, 2)}</pre><button className="primary" onClick={() => navigate('/behaviour')}>Continue to Behaviour Analysis</button></section> :
         <section className="panel"><div className={`avatar ${interviewer}`}>{interviewer === 'female' ? 'Ava' : 'Noah'}</div><h3>{question}</h3>{mode === 'text' ? <form onSubmit={respond}><label>Your answer<textarea rows="8" value={answer} onChange={(e) => setAnswer(e.target.value)} /></label>{error && <p className="error">{error}</p>}<button className="primary">Submit Answer</button></form> : <p>Voice capture is not available in this build. Choose text mode to continue.</p>}</section>}
@@ -511,7 +484,7 @@ function BehaviourPage() {
       setReport(data)
     } catch (err) { setError(err.response?.data?.error || 'Unable to generate behaviour report.') }
   }
-  return <AssessmentLayout title="Behaviour Analysis" module="MODULE 06"><section className="panel"><h3>Permitted interview indicators</h3><p>VERITY distinguishes observed indicators from interpretations. Facial and gaze indicators do not prove honesty or personality.</p>{error && <p className="error">{error}</p>}{report ? <><pre>{JSON.stringify(report, null, 2)}</pre><button className="primary" onClick={() => navigate('/rejection')}>Continue to Rejection Analysis</button></> : <button className="primary" onClick={generate}>Generate Behaviour Report</button>}</section></AssessmentLayout>
+  return <AssessmentLayout title="Behaviour Analysis" module="MODULE 05"><section className="panel"><h3>Permitted interview indicators</h3><p>VERITY distinguishes observed indicators from interpretations. Facial and gaze indicators do not prove honesty or personality.</p>{error && <p className="error">{error}</p>}{report ? <><pre>{JSON.stringify(report, null, 2)}</pre><button className="primary" onClick={() => navigate('/rejection')}>Continue to Rejection Analysis</button></> : <button className="primary" onClick={generate}>Generate Behaviour Report</button>}</section></AssessmentLayout>
 }
 
 function ReportPage({ kind }) {
@@ -523,7 +496,7 @@ function ReportPage({ kind }) {
     try { setError(''); const { data } = await api.post(isRoadmap ? '/report/roadmap' : '/report/rejection'); setReport(data) }
     catch (err) { setError(err.response?.data?.error || 'Unable to generate report.') }
   }
-  return <AssessmentLayout title={isRoadmap ? 'Personalized Learning Roadmap' : 'Rejection Reason Analysis'} module={isRoadmap ? 'MODULE 08' : 'MODULE 07'}><section className="panel"><h3>{isRoadmap ? 'Create your learning plan' : 'Analyze potential improvement areas'}</h3>{error && <p className="error">{error}</p>}{report ? <><pre>{JSON.stringify(report, null, 2)}</pre><button className="primary" onClick={() => navigate(isRoadmap ? '/final' : '/roadmap')}>{isRoadmap ? 'Continue to Final Report' : 'Continue to Learning Roadmap'}</button></> : <button className="primary" onClick={generate}>{isRoadmap ? 'Generate Roadmap' : 'Generate Rejection Analysis'}</button>}</section></AssessmentLayout>
+  return <AssessmentLayout title={isRoadmap ? 'Personalized Learning Roadmap' : 'Rejection Reason Analysis'} module={isRoadmap ? 'MODULE 07' : 'MODULE 06'}><section className="panel"><h3>{isRoadmap ? 'Create your learning plan' : 'Analyze potential improvement areas'}</h3>{error && <p className="error">{error}</p>}{report ? <><pre>{JSON.stringify(report, null, 2)}</pre><button className="primary" onClick={() => navigate(isRoadmap ? '/final' : '/roadmap')}>{isRoadmap ? 'Continue to Final Report' : 'Continue to Learning Roadmap'}</button></> : <button className="primary" onClick={generate}>{isRoadmap ? 'Generate Roadmap' : 'Generate Rejection Analysis'}</button>}</section></AssessmentLayout>
 }
 
 function FinalPage() {
@@ -541,7 +514,7 @@ function FinalPage() {
       URL.revokeObjectURL(url)
     } catch { setError('Unable to download PDF report.') }
   }
-  return <AssessmentLayout title="Final Performance Dashboard" module="MODULE 09"><section className="panel">{error && <p className="error">{error}</p>}{report && <><span className="success">Assessment complete</span><div className="score-grid"><article><strong>{report.overall_score}</strong><span>Overall score</span></article><article><strong>{report.job_role_readiness}%</strong><span>Role readiness</span></article></div><div className="analysis-columns">{Object.entries(report.scores).map(([name, value]) => <article key={name}><h4>{name.replaceAll('_', ' ')}</h4><strong>{value ?? 'Unavailable'}</strong></article>)}</div><button className="primary" style={{ maxWidth: 280 }} onClick={download}>Download PDF Report</button></>}</section></AssessmentLayout>
+  return <AssessmentLayout title="Final Performance Dashboard" module="MODULE 08"><section className="panel">{error && <p className="error">{error}</p>}{report && <><span className="success">Assessment complete</span><div className="score-grid"><article><strong>{report.overall_score}</strong><span>Overall score</span></article><article><strong>{report.job_role_readiness}%</strong><span>Role readiness</span></article></div><div className="analysis-columns">{Object.entries(report.scores).map(([name, value]) => <article key={name}><h4>{name.replaceAll('_', ' ')}</h4><strong>{value ?? 'Unavailable'}</strong></article>)}</div><button className="primary" style={{ maxWidth: 280 }} onClick={download}>Download PDF Report</button></>}</section></AssessmentLayout>
 }
 
 function ProtectedRoute({ children }) {
@@ -553,7 +526,7 @@ export default function App() {
   return <CameraProvider><BrowserRouter><Routes>
     <Route path="/login" element={hasToken ? <Navigate to="/resume" replace /> : <AuthPage />} />
     <Route path="/resume" element={<ProtectedRoute><ResumePage /></ProtectedRoute>} />
-    <Route path="/github" element={<ProtectedRoute><GithubPage /></ProtectedRoute>} />
+    <Route path="/github" element={<Navigate to="/aptitude" replace />} />
     <Route path="/aptitude" element={<ProtectedRoute><AptitudePage /></ProtectedRoute>} />
     <Route path="/coding" element={<ProtectedRoute><CodingPage /></ProtectedRoute>} />
     <Route path="/interview" element={<ProtectedRoute><InterviewPage /></ProtectedRoute>} />

@@ -48,7 +48,7 @@ def test_register_login_and_initial_workflow(client):
 
 def test_candidates_cannot_complete_stages_themselves(client):
     token = register(client)
-    for stage in ("resume_upload", "github_verification"):
+    for stage in ("resume_upload", "aptitude"):
         response = client.post(
             f"/api/workflow/complete/{stage}",
             headers=auth_headers(token),
@@ -63,7 +63,7 @@ def aptitude_ready_token(client):
     token = register(client)
     with client.application.app_context():
         user = User.query.filter_by(email="candidate@example.com").first()
-        user.workflow.completed_stages = ["resume_upload", "github_verification"]
+        user.workflow.completed_stages = ["resume_upload"]
         user.workflow.current_stage = "aptitude"
         db.session.commit()
     return token
@@ -74,7 +74,7 @@ def coding_attempt(client, language="Python 3"):
     with client.application.app_context():
         user = User.query.filter_by(email="candidate@example.com").first()
         user.workflow.completed_stages = [
-            "resume_upload", "github_verification", "aptitude",
+            "resume_upload", "aptitude",
         ]
         user.workflow.current_stage = "coding"
         db.session.commit()
@@ -374,3 +374,22 @@ def test_judge0_rate_limit_gives_friendly_error(client, monkeypatch):
     )
     assert response.status_code == 503
     assert "busy" in response.get_json()["error"]
+
+
+def test_github_verification_is_gone_and_old_progress_still_works(client):
+    token = register(client)
+    headers = auth_headers(token)
+    with client.application.app_context():
+        user = User.query.filter_by(email="candidate@example.com").first()
+        # An account that finished GitHub verification before the stage was removed.
+        user.workflow.completed_stages = ["resume_upload", "github_verification"]
+        user.workflow.current_stage = "aptitude"
+        db.session.commit()
+    workflow = client.get("/api/workflow", headers=headers).get_json()
+    assert workflow["current"] == "aptitude"
+    assert workflow["completed"] == ["resume_upload"]
+    assert [stage["key"] for stage in workflow["stages"]][:2] == ["resume_upload", "aptitude"]
+    assert "github_verification" not in [stage["key"] for stage in workflow["stages"]]
+    assert workflow["percentage"] == 12  # 1 of 8 stages
+    assert client.post("/api/github/verify", headers=headers, json={}).status_code == 404
+    assert client.post("/api/assessment/aptitude/start", headers=headers).status_code == 200

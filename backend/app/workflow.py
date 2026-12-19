@@ -8,7 +8,6 @@ workflow_bp = Blueprint("workflow", __name__)
 
 STAGES = [
     "resume_upload",
-    "github_verification",
     "aptitude",
     "coding",
     "ai_interview",
@@ -17,6 +16,10 @@ STAGES = [
     "learning_roadmap",
     "final_dashboard",
 ]
+
+
+# GitHub verification was removed from the pipeline. Accounts that finished it keep
+# that entry in completed_stages; it is ignored because only known STAGES count.
 
 
 def stage_for_progress(progress):

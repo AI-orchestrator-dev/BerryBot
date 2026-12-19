@@ -68,30 +68,6 @@ class ResumeAnalysis(db.Model):
     resume = db.relationship("Resume", back_populates="analysis")
 
 
-class GithubVerification(db.Model):
-    __tablename__ = "github_verification"
-
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
-    github_url = db.Column(db.String(500), nullable=False)
-    username = db.Column(db.String(100), nullable=False)
-    verification_score = db.Column(db.Integer, nullable=False)
-    report = db.Column(db.JSON, nullable=False)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-
-
-class GithubProject(db.Model):
-    __tablename__ = "github_projects"
-
-    id = db.Column(db.Integer, primary_key=True)
-    verification_id = db.Column(db.Integer, db.ForeignKey("github_verification.id"), nullable=False)
-    repository_name = db.Column(db.String(200), nullable=False)
-    repository_url = db.Column(db.String(500), nullable=False)
-    status = db.Column(db.String(30), nullable=False)
-    confidence = db.Column(db.Integer, nullable=False)
-    evidence = db.Column(db.JSON, nullable=False)
-
-
 class AssessmentSession(db.Model):
     __tablename__ = "assessment_sessions"
     id = db.Column(db.Integer, primary_key=True)

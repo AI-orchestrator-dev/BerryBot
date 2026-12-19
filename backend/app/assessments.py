@@ -135,7 +135,7 @@ def clean_violations(violations):
 @jwt_required()
 def start_aptitude():
     user = current_user()
-    require_stage(user, "aptitude", "Complete GitHub verification before Aptitude.")
+    require_stage(user, "aptitude", "Complete the resume stage before Aptitude.")
     # One attempt per candidate: a page reload resumes the open attempt instead of
     # creating a fresh one.
     open_attempt = (
