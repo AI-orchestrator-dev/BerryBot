@@ -309,3 +309,22 @@ def test_reports_ignore_unscored_attempts_and_final_reload_stays_at_100(client):
         assert len(workflow["completed"]) == 9
     pdf = client.get("/api/report/final/pdf", headers=headers)
     assert pdf.status_code == 200 and pdf.mimetype == "application/pdf"
+
+
+def test_ai_health_reports_key_problems_without_details(client, monkeypatch):
+    import httpx2
+
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert client.get("/api/health/ai").get_json() == {"ai": "not_configured"}
+
+    monkeypatch.setenv("LLM_API_KEY", "bad-key-sk-secret")
+    replies = [
+        httpx2.Response(401, json={"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}),
+        httpx2.Response(200, json={"type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "created_at": "2026-01-01T00:00:00Z"}),
+    ]
+    fake_anthropic(monkeypatch, lambda request: replies.pop(0))
+    response = client.get("/api/health/ai")
+    assert response.status_code == 503 and response.get_json() == {"ai": "key_rejected"}
+    assert "sk-secret" not in response.get_data(as_text=True)
+    assert client.get("/api/health/ai").get_json() == {"ai": "ok"}

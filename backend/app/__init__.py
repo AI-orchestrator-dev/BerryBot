@@ -93,6 +93,15 @@ def create_app(test_config=None):
     def health():
         return {"status": "ok"}
 
+    @app.get("/api/health/ai")
+    def ai_health():
+        # Checks that the configured Anthropic key and model work, using a free
+        # model lookup (no tokens). Never returns the key or provider details.
+        from .interview import check_llm
+
+        status = check_llm()
+        return {"ai": status}, 200 if status == "ok" else 503
+
     with app.app_context():
         db.create_all()
 

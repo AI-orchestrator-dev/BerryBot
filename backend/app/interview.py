@@ -83,6 +83,24 @@ def llm_request(messages, temperature=0.4):
     return content, None
 
 
+def check_llm():
+    """Return "ok", "not_configured", "key_rejected", "model_unavailable" or "unreachable"."""
+    api_key = os.getenv("LLM_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
+    if not api_key:
+        return "not_configured"
+    client = anthropic.Anthropic(api_key=api_key, base_url=os.getenv("LLM_API_URL") or None, timeout=15.0, max_retries=1)
+    try:
+        client.models.retrieve(os.getenv("LLM_MODEL") or DEFAULT_MODEL)
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+        return "key_rejected"
+    except anthropic.NotFoundError:
+        return "model_unavailable"
+    except (anthropic.APIStatusError, anthropic.APIConnectionError):
+        current_app.logger.exception("Anthropic API check failed")
+        return "unreachable"
+    return "ok"
+
+
 def parse_evaluation(text):
     """Read the evaluator's JSON, tolerating a fenced code block around it."""
     match = re.search(r"\{.*\}", text or "", re.S)
