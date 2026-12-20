@@ -88,3 +88,18 @@ def test_ai_health_can_check_a_real_reply_and_reuses_the_result(client, monkeypa
 
 def test_logins_last_long_enough_for_the_whole_assessment(client):
     assert client.application.config["JWT_ACCESS_TOKEN_EXPIRES"] >= 4 * 3600
+
+
+def test_final_pdf_is_readable_with_name_role_and_plain_labels(client):
+    from pypdf import PdfReader
+    headers = auth_headers(register(client))
+    resume_id = upload(client, headers, "Test Candidate", "Skills: Python, SQL, Power BI, Excel").get_json()["resume"]["id"]
+    assert client.post("/api/resume/analyze", headers=headers, json={"resume_id": resume_id, "job_role": "Data Analyst"}).status_code == 200
+    set_stage(client, ["resume_upload", "aptitude", "coding", "ai_interview", "behaviour_analysis", "rejection_analysis", "learning_roadmap"], "final_dashboard")
+    assert client.get("/api/report/final", headers=headers).status_code == 200
+    response = client.get("/api/report/final/pdf", headers=headers)
+    assert response.status_code == 200 and response.mimetype == "application/pdf"
+    text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(response.data)).pages)
+    assert "Test Candidate" in text and "Data Analyst" in text
+    assert "Resume (ATS)" in text and "resume_ats" not in text
+    assert "SQL" in text and "Power BI" in text

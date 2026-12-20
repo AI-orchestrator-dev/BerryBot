@@ -1,5 +1,24 @@
 # VERITY fixes (19 December 2026)
 
+## Launch pass (20 Dec 2026)
+
+Found by clicking through every stage in a real (headless Chromium) browser, with an invented candidate and resume.
+
+- **Fixed: "Continue to Aptitude" sent candidates back to an empty resume page.** React Router reused the stage guard between pages, so it kept the old stage. It is now keyed by stage. The same bug hit every "Continue" button.
+- **Fixed: the progress sidebar stayed on the old stage** after finishing a stage (and at 88% on the final report). It now refreshes after every saved step.
+- **New landing page** at `/` for visitors who are not signed in: what VERITY does, the 8 steps, an example report, and a "Start your free assessment" button that opens sign-up. It also wakes the free server while the visitor reads.
+- **Slow-server notice** on loading screens after 5 seconds (free Render servers take up to a minute to wake).
+- **Final dashboard:** plain labels with units and bars ("Resume (ATS) 96/100", not "resume ats 96"), fixed order, strong skills, skills to build, focus areas, and a note on how the overall score is worked out.
+- **PDF report rebuilt:** candidate name, role, date, score bars, skills, focus areas and learning plan, instead of raw `resume_ats: 96` lines. New test checks it.
+- **Readable names everywhere:** sidebar ("AI Interview", "Gap Analysis", "Final Report"), skills ("SQL", "Power BI"), coding headings.
+- **Empty states:** "Skills to improve" and "Matching skills" say something when empty.
+- **Coding:** the camera bar no longer shows "Reconnect camera" after the round is submitted.
+- **Mobile:** step counter and progress bar at the top (the sidebar is hidden on phones); "Sign out" no longer wraps; score tiles fit two per row.
+- **Wording:** "Rejection Reason Analysis" is now "Gap Analysis" to match the sidebar.
+
+Tests: 34 pass (was 33). Full browser run passes all 8 stages, PDF download and returning sign-in.
+
+
 Fixes from the VERITY audit report. Backend tests: 20 of 20 pass (8 existing, 12 new). The frontend builds with no errors.
 
 ## Before you run it

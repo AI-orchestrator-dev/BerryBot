@@ -12,7 +12,13 @@ api.interceptors.request.use((config) => {
 
 // An expired or invalid login used to leave pages failing silently. Send the
 // candidate back to sign in, and say why; their progress is kept on the server.
-api.interceptors.response.use((response) => response, (error) => {
+api.interceptors.response.use((response) => {
+  // Lets the progress sidebar refresh after any saved step.
+  if ((response.config?.method || 'get') !== 'get' && typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('verity:progress'))
+  }
+  return response
+}, (error) => {
   const url = error.config?.url || ''
   const status = error.response?.status
   const tokenProblem = status === 401 || (status === 422 && error.response?.data?.msg)

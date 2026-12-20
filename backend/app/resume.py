@@ -89,7 +89,8 @@ def resume_suggestions(text, matching, missing):
     if len(text) < 1200:
         suggestions.append("Your resume is short. Describe two or three projects in more detail.")
     if matching:
-        suggestions.append("Keep " + ", ".join(matching[:3]) + " near the top, since they match this role.")
+        from .reports import pretty_skill
+        suggestions.append("Keep " + ", ".join(pretty_skill(item) for item in matching[:3]) + " near the top, since they match this role.")
     suggestions.append("Use keywords from the job description you are applying for.")
     return suggestions[:5]
 

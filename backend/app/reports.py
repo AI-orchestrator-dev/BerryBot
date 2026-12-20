@@ -206,6 +206,50 @@ def final_report():
     return report
 
 
+SCORE_LABELS = {
+    "resume_ats": ("Resume (ATS)", "/100"),
+    "role_match": ("Role match", "%"),
+    "aptitude": ("Aptitude", "%"),
+    "coding": ("Coding", "%"),
+    "technical_interview": ("Technical interview", "/100"),
+    "hr_interview": ("HR interview", "/100"),
+    "communication": ("Communication", "/100"),
+}
+
+
+SKILL_NAMES = {
+    "sql": "SQL", "aws": "AWS", "gcp": "GCP", "html": "HTML", "css": "CSS", "etl": "ETL", "nlp": "NLP",
+    "power bi": "Power BI", "javascript": "JavaScript", "typescript": "TypeScript", "nosql": "NoSQL",
+    "mysql": "MySQL", "postgresql": "PostgreSQL", "mongodb": "MongoDB", "node.js": "Node.js",
+    "github": "GitHub", "numpy": "NumPy", "pytorch": "PyTorch", "tensorflow": "TensorFlow",
+    "scikit-learn": "scikit-learn", "c++": "C++", "c#": "C#", "ci/cd": "CI/CD", "rest": "REST",
+}
+
+
+def pretty_skill(skill):
+    key = str(skill).strip().lower()
+    return SKILL_NAMES.get(key) or key.title()
+
+
+def skill_line(skills):
+    return [", ".join(pretty_skill(item) for item in skills)] if skills else []
+
+
+def wrap_text(pdf, text, font, size, width):
+    words, lines, line = str(text).split(), [], ""
+    for word in words:
+        trial = f"{line} {word}".strip()
+        if pdf.stringWidth(trial, font, size) <= width:
+            line = trial
+        else:
+            if line:
+                lines.append(line)
+            line = word
+    if line:
+        lines.append(line)
+    return lines
+
+
 @reports_bp.get("/final/pdf")
 @jwt_required()
 def final_pdf():
@@ -213,17 +257,92 @@ def final_pdf():
     saved = FinalReport.query.filter_by(user_id=user_id).first()
     if not saved:
         return {"error": "Open the final dashboard before downloading the report."}, 404
-    report = saved.report
+    report = saved.report or {}
+    user = db.session.get(User, user_id)
+    resume = latest(Resume, user_id)
+    role = resume.job_role if resume and resume.job_role else "Not selected"
+
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
     pdf.setTitle("VERITY Candidate Evaluation Report")
-    pdf.drawString(72, 800, "VERITY - Candidate Evaluation Report")
-    pdf.drawString(72, 775, f"Overall score: {report.get('overall_score', 0)}")
-    y = 745
-    for label, value in report.get("scores", {}).items():
-        pdf.drawString(72, y, f"{label}: {value if value is not None else 'Unavailable'}")
-        y -= 22
-    pdf.drawString(72, y - 10, "Generated: " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+    navy, blue, muted = (0.063, 0.102, 0.212), (0.192, 0.357, 0.918), (0.41, 0.45, 0.54)
+    left, right = 56, width - 56
+
+    pdf.setFillColorRGB(*navy)
+    pdf.rect(0, height - 120, width, 120, stroke=0, fill=1)
+    pdf.setFillColorRGB(1, 1, 1)
+    pdf.setFont("Helvetica-Bold", 22)
+    pdf.drawString(left, height - 58, "VERITY")
+    pdf.setFont("Helvetica", 11)
+    pdf.drawString(left, height - 78, "Candidate evaluation report")
+    pdf.drawRightString(right, height - 58, (user.name if user else "")[:60])
+    pdf.drawRightString(right, height - 78, f"Target role: {role[:50]}")
+    pdf.drawRightString(right, height - 98, datetime.now(timezone.utc).strftime("%d %b %Y"))
+
+    y = height - 165
+    pdf.setFillColorRGB(*blue)
+    pdf.setFont("Helvetica-Bold", 40)
+    pdf.drawString(left, y, str(report.get("overall_score", 0)))
+    pdf.setFillColorRGB(*muted)
+    pdf.setFont("Helvetica", 11)
+    pdf.drawString(left + 90, y + 18, "Overall score out of 100")
+    pdf.drawString(left + 90, y + 2, "Weighted average of the scores below; anything not scored is left out.")
+
+    y -= 40
+    pdf.setFont("Helvetica-Bold", 13)
+    pdf.setFillColorRGB(*navy)
+    pdf.drawString(left, y, "Scores")
+    y -= 22
+    for key, value in (report.get("scores") or {}).items():
+        label, unit = SCORE_LABELS.get(key, (key.replace("_", " ").title(), ""))
+        pdf.setFont("Helvetica", 11)
+        pdf.setFillColorRGB(*navy)
+        pdf.drawString(left, y, label)
+        bar_x, bar_w = left + 170, 220
+        pdf.setFillColorRGB(0.93, 0.945, 0.97)
+        pdf.roundRect(bar_x, y - 2, bar_w, 9, 4, stroke=0, fill=1)
+        if value is not None:
+            pdf.setFillColorRGB(*blue)
+            pdf.roundRect(bar_x, y - 2, max(4, bar_w * max(0, min(100, value)) / 100), 9, 4, stroke=0, fill=1)
+            text = f"{value}{unit}"
+        else:
+            text = "Not scored"
+        pdf.setFillColorRGB(*navy)
+        pdf.drawRightString(right, y, text)
+        y -= 20
+
+    def section(title, items, empty):
+        nonlocal y
+        y -= 14
+        pdf.setFont("Helvetica-Bold", 13)
+        pdf.setFillColorRGB(*navy)
+        pdf.drawString(left, y, title)
+        y -= 18
+        pdf.setFont("Helvetica", 10.5)
+        pdf.setFillColorRGB(0.2, 0.24, 0.32)
+        for item in (items or [empty]):
+            for index, line in enumerate(wrap_text(pdf, item, "Helvetica", 10.5, right - left - 14)):
+                if y < 70:
+                    pdf.showPage()
+                    y = height - 70
+                    pdf.setFont("Helvetica", 10.5)
+                    pdf.setFillColorRGB(0.2, 0.24, 0.32)
+                pdf.drawString(left + 14, y, line)
+                if index == 0:
+                    pdf.drawString(left, y, "-")
+                y -= 15
+
+    section("Strong skills", skill_line(report.get("strong_skills")), "None found in the resume yet.")
+    section("Skills to build", skill_line(report.get("missing_skills")), "The resume covers this role's core skills.")
+    section("Focus areas", report.get("possible_rejection_reasons"), "No major gaps found.")
+    roadmap = report.get("learning_roadmap") or {}
+    plan = [f"{pretty_skill(item.get('skill'))}: {', '.join(item.get('topics') or [])}" for item in roadmap.get("skills") or [] if isinstance(item, dict)]
+    section("Learning plan", plan + list(roadmap.get("weekly_schedule") or []), "Go deeper on projects in your target role.")
+
+    pdf.setFont("Helvetica", 8.5)
+    pdf.setFillColorRGB(*muted)
+    pdf.drawString(left, 40, "Generated by VERITY. Scores are guidance for practice, not a hiring decision.")
     pdf.save()
     buffer.seek(0)
     return send_file(buffer, as_attachment=True, download_name="verity-final-report.pdf", mimetype="application/pdf")
