@@ -450,11 +450,20 @@ def answer(session_id):
     session = db.session.get(InterviewSession, session_id)
     if not session or session.user_id != int(get_jwt_identity()):
         return {"error": "Interview session not found."}, 404
-    if session.completed_at or len(session.answers or []) >= QUESTION_COUNT:
-        return {"error": "This interview is already complete."}, 409
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
         return {"error": "Provide an answer before continuing."}, 400
+    # An answer sent twice (a slow computer, a lost reply) must not count for the
+    # next question as well. The candidate gets the reply they missed instead.
+    number = data.get("question_number")
+    repeated = type(number) is int and number <= len(session.answers or [])
+    if session.completed_at or len(session.answers or []) >= QUESTION_COUNT:
+        saved = InterviewEvaluation.query.filter_by(session_id=session.id).first()
+        if repeated and saved:
+            return {"complete": True, "evaluation": saved.evaluation}
+        return {"error": "This interview is already complete."}, 409
+    if repeated:
+        return {"complete": False, "question": session.questions[-1], "question_number": len(session.questions)}
     candidate_answer = data.get("answer")
     candidate_answer = candidate_answer.strip() if isinstance(candidate_answer, str) else ""
     if len(candidate_answer) < 3:

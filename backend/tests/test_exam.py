@@ -108,6 +108,23 @@ def test_spoken_hr_interview_is_evaluated_and_reaches_the_reports(client, monkey
     assert client.get("/api/report/final/pdf", headers=headers).status_code == 200
 
 
+def test_an_answer_sent_twice_counts_once(client, monkeypatch):
+    headers = auth_headers(register(client))
+    set_stage(client, ["resume_upload", "aptitude", "coding"], "ai_interview")
+    gemini_env(monkeypatch)
+    monkeypatch.setattr("app.http_retry.requests.request", lambda method, url, headers, json, timeout: LlmReply(
+        content=EVALUATION if "evaluator" in json["messages"][0]["content"] else "What did you do next?"))
+    session_id = client.post("/api/interview/start", headers=headers, json={"mode": "voice"}).get_json()["session_id"]
+    for number in range(1, 6):
+        data = {"answer": f"This is answer {number}.", "question_number": number}
+        replies = [client.post(f"/api/interview/{session_id}/answer", headers=headers, json=data) for _ in range(2)]
+        assert [reply.status_code for reply in replies] == [200, 200]
+        assert replies[0].get_json() == replies[1].get_json()
+    with client.application.app_context():
+        answers = db.session.get(InterviewSession, session_id).answers
+        assert [item["answer"] for item in answers] == [f"This is answer {number}." for number in range(1, 6)]
+
+
 def test_interview_keeps_going_when_the_model_is_down(client, monkeypatch):
     headers = auth_headers(register(client))
     set_stage(client, ["resume_upload", "aptitude", "coding"], "ai_interview")

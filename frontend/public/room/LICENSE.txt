@@ -1,0 +1,12 @@
+Interview room
+Modelled and lit for this project in Blender.
+
+Photos and textures from Poly Haven (https://polyhaven.com), released under
+CC0 1.0, free for any use:
+- Canary Wharf panorama: view.webp and part of the light in the light maps
+- Herringbone Parquet: floor.webp, floor-n.webp
+- American Walnut Veneer: walnut.webp
+- Oak Veneer 01: oak.webp
+- Poly Wool Herringbone: rug.webp, rug-n.webp
+- Fabric Leather 02: leather-n.webp
+- Painted Plaster Wall: plaster-n.webp

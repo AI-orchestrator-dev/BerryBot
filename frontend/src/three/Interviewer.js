@@ -40,6 +40,49 @@ function twist(bone, child, angle) {
   rotateWorld(bone, qC.setFromAxisAngle(tmpB, angle))
 }
 
+// Light sinks into skin and comes out a little redder past the shadow line.
+const SOFT_SKIN = THREE.ShaderChunk.lights_physical_pars_fragment.replace(
+  'vec3 irradiance = dotNL * directLight.color;',
+  `vec3 bleed = vec3( 0.30, 0.10, 0.06 ) * smoothstep( 0.03, 0.14, material.diffuseColor.r );
+  vec3 irradiance = saturate( ( dot( geometryNormal, directLight.direction ) + bleed ) / ( 1.0 + bleed ) ) * directLight.color;`,
+)
+
+// Edges seen from the side (jaw, ears, hair) must not flash white like glass.
+const SOFT_EDGES = `#include <lights_fragment_end>
+  float facing = smoothstep( 0.05, 0.5, dot( geometryNormal, geometryViewDir ) );
+  reflectedLight.directSpecular *= facing;
+  reflectedLight.indirectSpecular *= mix( 0.25, 1.0, facing );`
+
+function dress(source) {
+  if (source.name !== 'head' && source.name !== 'body') {
+    source.roughness = 0.8
+    source.alphaTest = 0.35
+    source.alphaToCoverage = true
+    source.side = THREE.DoubleSide
+    return source
+  }
+  const isHead = source.name === 'head'
+  const material = new THREE.MeshPhysicalMaterial()
+  THREE.MeshStandardMaterial.prototype.copy.call(material, source)
+  material.defines = { STANDARD: '', PHYSICAL: '' }
+  material.map.anisotropy = 8
+  material.sheen = isHead ? 0.12 : 0.35
+  material.sheenRoughness = isHead ? 0.45 : 0.7
+  material.sheenColor.set(isHead ? '#ffb894' : '#8d97a0')
+  if (isHead) {
+    material.normalScale.set(0.85, 0.85)
+    material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <lights_physical_pars_fragment>', SOFT_SKIN)
+        .replace('#include <lights_fragment_end>', SOFT_EDGES)
+    }
+  } else {
+    material.roughness = 0.84
+    material.normalScale.set(1.1, 1.1)
+  }
+  return material
+}
+
 export default class Interviewer {
   constructor(gltfScene, seat) {
     this.root = new THREE.Group()
@@ -58,7 +101,7 @@ export default class Interviewer {
         node.castShadow = true
         node.receiveShadow = true
         if (node.morphTargetDictionary) this.meshes.push(node)
-        this.tuneMaterial(node.material)
+        node.material = dress(node.material)
       }
     })
     // Sit down: standing hips are at 0.92 m, a seated person's at about 0.56 m.
@@ -82,22 +125,6 @@ export default class Interviewer {
     this.pointer = null
     this.eyeLine = 0
     this.elapsed = Math.random() * 50
-  }
-
-  tuneMaterial(material) {
-    material.envMapIntensity = 1
-    if (material.name === 'head') {
-      material.roughness = 0.6
-      material.normalScale?.set(0.8, 0.8)
-    } else if (material.name === 'body') {
-      material.roughness = 0.82
-      material.normalScale?.set(1.1, 1.1)
-    } else {
-      material.roughness = 0.7
-      material.alphaTest = 0.35
-      material.alphaToCoverage = true
-      material.side = THREE.DoubleSide
-    }
   }
 
   setMorph(name, value) {

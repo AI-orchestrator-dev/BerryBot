@@ -7,8 +7,11 @@
 - **Eye tracking in aptitude, coding and interview.** MediaPipe Face Landmarker runs in the browser. The picture never leaves the device; the server only gets seconds per state (on screen, away, no face, extra face). It never changes a score.
 - **Voice interview.** Ava or Noah asks HR questions out loud and reacts to the last answer. The microphone opens by itself, the words appear on screen, and the answer is sent after a few seconds of silence. Typing is the fallback when the browser has no speech recognition.
 - **Evaluation of the spoken answers:** three scores, a verdict, and a score with feedback for each answer, using measured pace, filler words and pauses.
+- **An answer counts once,** even if a slow computer or a lost connection sends it twice.
 - **Behaviour report and PDF** now show what was measured during the exam.
-- **Camera in the 3D room** walks in slowly, like a person, instead of gliding quickly.
+- **New 3D room.** An office modelled for this project: oak floor, walnut desk, slatted wall, plant and a photographed city outside. Its light is ray traced in Blender and stored in light maps, so it looks real and still runs on a laptop. The camera walks in at an easy pace, takes its seat, and the background falls out of focus.
+- **Up to 4K.** The 3D view starts at the screen's own resolution, moves up to 4K on fast computers and down on slow ones.
+- **Ava and Noah** have finer skin and fabric detail, glossy eyes and softer light on the skin.
 - New tables: `exam_guards`, `interview_evaluations` (created on start, nothing existing is changed).
 
 ## Launch pass (20 Dec 2026)

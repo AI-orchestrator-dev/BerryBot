@@ -14,7 +14,9 @@ const pace = (t) => 30 * t * t * (1 - t) * (1 - t) // speed along ease()
 
 const toPose = ([position, target, fov]) => ({ p: new THREE.Vector3(...position), t: new THREE.Vector3(...target), fov })
 
-export default function CameraMan({ shots, portraitShots, shot, entry, reducedMotion }) {
+// entry: the pose at the door. focus: goes to 1 as the visitor arrives, when the
+// eyes settle on the interviewer and the room behind falls out of focus.
+export default function CameraMan({ shots, portraitShots, shot, entry, focus, reducedMotion }) {
   const { camera, size } = useThree()
   const walk = useRef(null)
   const now = useRef(null)
@@ -31,10 +33,10 @@ export default function CameraMan({ shots, portraitShots, shot, entry, reducedMo
   useFrame(({ clock }, delta) => {
     const table = size.width / size.height < 0.9 ? portraitShots : shots
     const pose = table[shot]
-    const dt = Math.min(delta, 0.05)
+    const dt = Math.min(delta, 0.1)
     if (walk.current?.pose !== pose) {
       const to = toPose(pose)
-      const from = now.current || { p: to.p.clone().add(entry), t: to.t.clone(), fov: to.fov }
+      const from = now.current || toPose(entry)
       const distance = from.p.distanceTo(to.p)
       // Turning the head takes time too, even when the feet stay put.
       const turn = from.t.distanceTo(to.t) + Math.abs(from.fov - to.fov) * 0.05
@@ -48,6 +50,9 @@ export default function CameraMan({ shots, portraitShots, shot, entry, reducedMo
     now.current.p.lerpVectors(from.p, to.p, done)
     now.current.t.lerpVectors(from.t, to.t, done)
     now.current.fov = THREE.MathUtils.lerp(from.fov, to.fov, done)
+
+    // oxlint-disable-next-line react/immutability -- a shader value, not React state
+    focus.uFocus.value = Math.max(focus.uFocus.value, 1 - THREE.MathUtils.smoothstep(now.current.p.distanceTo(to.p), 0.03, 0.9))
 
     let sway = 0
     let bob = 0

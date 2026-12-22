@@ -173,9 +173,11 @@ export default function Interview() {
     }
   }
 
+  const sending = useRef(false) // set at once, unlike state, so an answer goes out only once
   async function send() {
     const text = (voice ? dictation.text : typed).trim()
-    if (busy || text.length < 3) return
+    if (sending.current || busy || text.length < 3) return
+    sending.current = true
     const delivery = voice ? dictation.measure() : { spoken: false }
     player.stop()
     setBusy(true)
@@ -183,7 +185,7 @@ export default function Interview() {
     setError('')
     setBot('thinking')
     try {
-      const [{ data }] = await Promise.all([api.post(`/interview/${session.session_id}/answer`, { answer: text, delivery }), wait(1500)])
+      const [{ data }] = await Promise.all([api.post(`/interview/${session.session_id}/answer`, { answer: text, delivery, question_number: number }), wait(1500)])
       dictation.clear()
       setTyped('')
       if (data.complete) {
@@ -200,6 +202,7 @@ export default function Interview() {
       setBot('listening')
       setError(err.response?.data?.error || 'Your answer was not sent. It is still here, so try again.')
     } finally {
+      sending.current = false
       setBusy(false)
     }
   }
