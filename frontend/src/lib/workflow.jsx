@@ -27,7 +27,7 @@ export function WorkflowProvider({ children }) {
       setError('')
       return data
     } catch {
-      setError('Your progress could not be loaded. Check that the VERITY server is running.')
+      setError('Your progress could not be loaded. Wait a minute, then try again.')
       return null
     }
   }, [])

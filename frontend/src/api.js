@@ -26,6 +26,27 @@ api.interceptors.response.use(
   },
 )
 
+// The server sleeps when nobody has used it for a while and takes about a
+// minute to start. This waits for it, checking every few seconds.
+let awake = null
+export function wakeServer() {
+  awake ??= (async () => {
+    const deadline = Date.now() + 120000
+    for (;;) {
+      try {
+        const { data } = await api.get('/health', { timeout: 20000 })
+        if (data?.status === 'ok') return true
+      } catch { /* still starting */ }
+      if (Date.now() > deadline) {
+        awake = null
+        return false
+      }
+      await new Promise((resolve) => { setTimeout(resolve, 3000) })
+    }
+  })()
+  return awake
+}
+
 export const STAGE_ROUTES = {
   resume_upload: '/resume',
   aptitude: '/aptitude',
