@@ -1,0 +1,20 @@
+# The 3D redesign as its own site, next to verity-web. It uses the same API,
+# reached through /api on its own address, so no CORS change is needed.
+services:
+  - type: web
+    name: verity-3d
+    runtime: static
+    branch: verity-3d
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        value: /api
+    routes:
+      - type: rewrite
+        source: /api/*
+        destination: https://verity-api-mgwu.onrender.com/api/*
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -10,25 +10,31 @@ api.interceptors.request.use((config) => {
   return config
 })
 
-// An expired or invalid login used to leave pages failing silently. Send the
-// candidate back to sign in, and say why; their progress is kept on the server.
-api.interceptors.response.use((response) => {
-  // Lets the progress sidebar refresh after any saved step.
-  if ((response.config?.method || 'get') !== 'get' && typeof window !== 'undefined') {
-    window.dispatchEvent(new Event('verity:progress'))
-  }
-  return response
-}, (error) => {
-  const url = error.config?.url || ''
-  const status = error.response?.status
-  const tokenProblem = status === 401 || (status === 422 && error.response?.data?.msg)
-  if (tokenProblem && !url.startsWith('/auth/') && localStorage.getItem('verity_token')) {
-    localStorage.removeItem('verity_token')
-    localStorage.removeItem('verity_user')
-    sessionStorage.setItem('verity_notice', 'Your session ended. Sign in again to continue where you left off.')
-    if (window.location.pathname !== '/login') window.location.assign('/login')
-  }
-  return Promise.reject(error)
-})
+// An expired or invalid token used to leave every page stuck on errors.
+// Clear the session and send the user back to sign in instead.
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const isAuthCall = error.config?.url?.startsWith('/auth/')
+    if ((error.response?.status === 401 || (error.response?.status === 422 && error.response.data?.msg)) && !isAuthCall && localStorage.getItem('verity_token')) {
+      localStorage.removeItem('verity_token')
+      localStorage.removeItem('verity_user')
+      sessionStorage.setItem('verity_notice', 'Your session ended. Sign in again to continue where you left off.')
+      window.location.href = '/login'
+    }
+    return Promise.reject(error)
+  },
+)
+
+export const STAGE_ROUTES = {
+  resume_upload: '/resume',
+  aptitude: '/aptitude',
+  coding: '/coding',
+  ai_interview: '/interview',
+  behaviour_analysis: '/behaviour',
+  rejection_analysis: '/rejection',
+  learning_roadmap: '/roadmap',
+  final_dashboard: '/final',
+}
 
 export default api
