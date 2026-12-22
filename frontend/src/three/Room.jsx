@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
@@ -7,6 +7,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { createBackdrop } from './backdrop'
+import CameraMan from './CameraMan'
 import Interviewer from './Interviewer'
 import { grainTexture, nameCardTexture, woodTexture } from './textures'
 
@@ -139,48 +140,7 @@ const PORTRAIT_SHOTS = {
   results: [[0, 1.26, 2.3], [0, 0.66, 0], 38],
 }
 
-function CameraMan({ shot, reducedMotion }) {
-  const { camera, size } = useThree()
-  const current = useRef(null)
-  const pointer = useRef({ x: 0, y: 0 })
-  useEffect(() => {
-    const move = (event) => {
-      pointer.current = { x: event.clientX / window.innerWidth - 0.5, y: event.clientY / window.innerHeight - 0.5 }
-    }
-    window.addEventListener('pointermove', move)
-    return () => window.removeEventListener('pointermove', move)
-  }, [])
-  useFrame(({ clock }, delta) => {
-    const table = size.width / size.height < 0.9 ? PORTRAIT_SHOTS : SHOTS
-    const [position, target, fov] = table[shot]
-    const goal = { p: new THREE.Vector3(...position), t: new THREE.Vector3(...target), fov }
-    if (!current.current) {
-      current.current = { p: goal.p.clone(), t: goal.t.clone(), fov }
-      if (!reducedMotion) current.current.p.z += 0.35
-    }
-    const c = current.current
-    const dt = Math.min(delta, 0.05)
-    const speed = reducedMotion ? 60 : 1.7
-    for (const axis of ['x', 'y', 'z']) {
-      c.p[axis] = THREE.MathUtils.damp(c.p[axis], goal.p[axis], speed, dt)
-      c.t[axis] = THREE.MathUtils.damp(c.t[axis], goal.t[axis], speed, dt)
-    }
-    c.fov = THREE.MathUtils.damp(c.fov, goal.fov, speed, dt)
-    const move = reducedMotion ? 0 : 1
-    const time = clock.elapsedTime
-    camera.position.set(
-      c.p.x + move * (pointer.current.x * 0.1 + Math.sin(time * 0.23) * 0.008),
-      c.p.y + move * (-pointer.current.y * 0.05 + Math.sin(time * 0.31) * 0.005),
-      c.p.z,
-    )
-    camera.lookAt(c.t)
-    if (Math.abs(camera.fov - c.fov) > 0.001) {
-      camera.fov = c.fov
-      camera.updateProjectionMatrix()
-    }
-  })
-  return null
-}
+const ENTRY = new THREE.Vector3(0.12, 0.05, 0.9) // where the walk starts, from the first shot
 
 export default function Room({ who = 'female', stateRef, speechRef, shot = 'session', trackPointer = false, reducedMotion = false }) {
   return <>
@@ -189,6 +149,6 @@ export default function Room({ who = 'female', stateRef, speechRef, shot = 'sess
     <Backdrop />
     <Desk name={NAMES[who]} />
     <Person key={who} who={who} stateRef={stateRef} speechRef={speechRef} trackPointer={trackPointer} reducedMotion={reducedMotion} />
-    <CameraMan shot={shot} reducedMotion={reducedMotion} />
+    <CameraMan shots={SHOTS} portraitShots={PORTRAIT_SHOTS} shot={shot} entry={ENTRY} reducedMotion={reducedMotion} />
   </>
 }

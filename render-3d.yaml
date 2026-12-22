@@ -1,6 +1,77 @@
-# The 3D redesign as its own site, next to verity-web. It uses the same API,
-# reached through /api on its own address, so no CORS change is needed.
+# The 3D redesign as its own site and API, next to verity-web and verity-api.
+# Both APIs share verity-db, so accounts work on either site. The keys are read
+# from verity-api, never written here.
 services:
+  - type: web
+    name: verity-3d-api
+    runtime: python
+    plan: free
+    region: singapore
+    branch: verity-3d
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn run:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13"
+      - key: UPLOAD_FOLDER
+        value: /tmp/verity-resumes
+      - key: DATABASE_URL
+        fromDatabase:
+          name: verity-db
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: JWT_SECRET_KEY
+      - key: CORS_ORIGINS
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: CORS_ORIGINS
+      - key: LLM_API_URL
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: LLM_API_URL
+      - key: LLM_API_KEY
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: LLM_API_KEY
+      - key: LLM_MODEL
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: LLM_MODEL
+      - key: LLM_FALLBACK_MODELS
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: LLM_FALLBACK_MODELS
+      - key: JUDGE0_API_URL
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: JUDGE0_API_URL
+      - key: JUDGE0_HOST
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: JUDGE0_HOST
+      - key: JUDGE0_API_KEY
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: JUDGE0_API_KEY
+      - key: GITHUB_TOKEN
+        fromService:
+          name: verity-api
+          type: web
+          envVarKey: GITHUB_TOKEN
+
   - type: web
     name: verity-3d
     runtime: static

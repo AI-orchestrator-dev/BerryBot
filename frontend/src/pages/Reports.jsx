@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import api from '../api'
 import { StageGate } from '../components/Shell'
-import { Continue, Count, ErrorNote, Icon, PageHead, skillName, Tags } from '../components/ui'
+import { Continue, Count, ErrorNote, Icon, Meter, PageHead, skillName, Tags } from '../components/ui'
 import { hasWebGL, useCalm } from '../lib/env'
 import { useWorkflow } from '../lib/workflow'
 
@@ -26,35 +26,36 @@ function useReport(path) {
       setBusy(false)
     }
   }
-  return { report, error, busy, generate, setBusy }
+  return { report, error, busy, generate }
+}
+
+const minutes = (seconds) => (seconds < 60 ? `${Math.round(seconds)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`)
+const ROUNDS = { aptitude: 'Aptitude', coding: 'Coding', ai_interview: 'Interview' }
+
+// Only what was measured gets a line.
+function behaviourFacts(seen) {
+  return [
+    ['Eyes on the screen', seen.eyes_on_screen_percentage == null ? 'Not tracked' : `${seen.eyes_on_screen_percentage}%`],
+    ['Looked away', seen.look_aways == null ? null : `${seen.look_aways} ${seen.look_aways === 1 ? 'time' : 'times'}`],
+    ['Face in the picture', seen.face_visible_percentage == null ? null : `${seen.face_visible_percentage}%`],
+    ['Left the exam', seen.tab_switches ? `${seen.tab_switches} ${seen.tab_switches === 1 ? 'time' : 'times'}` : 'Never'],
+    ['Spoken answers', `${seen.answers_spoken} of ${seen.answers_total}`],
+    ['Time speaking', seen.speaking_seconds ? minutes(seen.speaking_seconds) : null],
+    ['Speaking pace', seen.words_per_minute ? `${seen.words_per_minute} words a minute` : null],
+    ['Filler words', seen.fillers],
+    ['Long pauses', seen.long_pauses],
+  ].filter(([, value]) => value != null)
 }
 
 function BehaviourBody() {
-  const { report, error, busy, generate, setBusy } = useReport('/report/behaviour')
-  async function run() {
-    setBusy(true)
-    let camera = false
-    let microphone = false
-    // Camera and microphone are optional here: refusing them is recorded as "no".
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
-      camera = stream.getVideoTracks().length > 0
-      microphone = stream.getAudioTracks().length > 0
-      stream.getTracks().forEach((track) => track.stop())
-    } catch { /* not allowed or not available */ }
-    const seconds = Number(sessionStorage.getItem('verity_speaking_seconds')) || null
-    await generate({ indicators: { camera_available: camera, microphone_available: microphone, face_visible_percentage: null, gaze_observations: [], speaking_seconds: seconds, hesitation_count: null } })
-  }
-  const seconds = report?.observations.speaking_seconds
+  const { report, error, busy, generate } = useReport('/report/behaviour')
+  const rounds = Object.keys(ROUNDS).map((key) => [key, report?.observations.eye_rounds?.[key]]).filter(([, round]) => round)
   return <>
-    <PageHead title="How you came across">VERITY reports only what it measured. It does not guess at honesty, confidence or personality from your face.</PageHead>
-    {!report ? <section className="sheet narrow"><h2>Create your behaviour report</h2><p>Your browser may ask for the camera and microphone, only to check that both work. You can say no and still get the report.</p><ErrorNote>{error}</ErrorNote><button className="primary" disabled={busy} onClick={run}>{busy ? 'Creating report…' : 'Create report'}</button></section>
+    <PageHead title="How you came across">Measured during your exam: where your eyes were, and how you spoke. It does not guess at honesty, confidence or personality.</PageHead>
+    {!report ? <section className="sheet narrow"><h2>Create your behaviour report</h2><p>It uses what was measured in your aptitude, coding and interview rounds. Your eye readings never change your scores.</p><ErrorNote>{error}</ErrorNote><button className="primary" disabled={busy} onClick={() => generate()}>{busy ? 'Creating report…' : 'Create report'}</button></section>
       : <section className="sheet">
-        <dl className="facts">
-          <div><dt>Camera</dt><dd>{report.observations.camera_available ? 'Working' : 'Not available'}</dd></div>
-          <div><dt>Microphone</dt><dd>{report.observations.microphone_available ? 'Working' : 'Not available'}</dd></div>
-          <div><dt>Time spent answering aloud</dt><dd>{seconds ? `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s` : 'Answers were typed'}</dd></div>
-        </dl>
+        <dl className="facts">{behaviourFacts(report.observations).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        {rounds.length > 0 && <><h2>Eyes on the screen, round by round</h2><div className="meters three">{rounds.map(([key, round]) => <Meter key={key} label={ROUNDS[key]} value={round.eyes_on_screen_percentage} suffix="%" />)}</div></>}
         <div className="columns">
           <div><h2>Strengths</h2><ul className="lines">{report.communication_feedback.strengths.map((item) => <li key={item}>{item}</li>)}</ul></div>
           <div><h2>To improve</h2><ul className="lines">{report.communication_feedback.areas_for_improvement.map((item) => <li key={item}>{item}</li>)}</ul></div>

@@ -9,9 +9,10 @@ from reportlab.pdfgen import canvas
 from . import db
 from .models import (
     AptitudeAttempt, BehaviourAnalysis, CodingAttempt, FinalReport,
-    InterviewSession, LearningRoadmap,
+    InterviewEvaluation, InterviewSession, LearningRoadmap,
     RejectionAnalysis, Resume, ResumeAnalysis, User,
 )
+from .proctor import eye_summary, guard_for
 from .workflow import complete_user_stage, require_stage
 
 reports_bp = Blueprint("reports", __name__)
@@ -30,11 +31,64 @@ def latest_completed(model, user_id):
     )
 
 
-def number_or_none(value, low=0, high=None):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    value = max(low, value)
-    return min(high, value) if high is not None else value
+def behaviour_observations(user_id):
+    """Everything here was measured during the exam and stored on the server."""
+    guard = guard_for(user_id)
+    eyes = eye_summary(user_id) or {}
+    interview = latest_completed(InterviewSession, user_id)
+    deliveries = [item.get("delivery") or {} for item in (interview.answers or [])] if interview else []
+    spoken = [item for item in deliveries if item.get("spoken")]
+    seconds = sum(item.get("seconds") or 0 for item in spoken)
+    words = sum(item.get("words") or 0 for item in spoken)
+    return {
+        "eyes_on_screen_percentage": eyes.get("eyes_on_screen_percentage"),
+        "face_visible_percentage": eyes.get("face_visible_percentage"),
+        "look_aways": eyes.get("look_aways"),
+        "extra_face_seconds": eyes.get("extra_face_seconds"),
+        "eye_rounds": eyes.get("rounds") or {},
+        "tab_switches": len(guard.leaves or []) if guard else 0,
+        "answers_spoken": len(spoken),
+        "answers_total": len(deliveries),
+        "speaking_seconds": seconds or None,
+        "words_per_minute": round(words / seconds * 60) if seconds >= 10 else None,
+        "fillers": sum(item.get("fillers") or 0 for item in spoken) if spoken else None,
+        "long_pauses": sum(item.get("long_pauses") or 0 for item in spoken) if spoken else None,
+    }
+
+
+def behaviour_feedback(seen):
+    strengths, improve = [], []
+    eyes, pace, fillers, pauses = seen["eyes_on_screen_percentage"], seen["words_per_minute"], seen["fillers"], seen["long_pauses"]
+    if eyes is not None:
+        if eyes >= 85:
+            strengths.append(f"Your eyes stayed on the screen {eyes}% of the time.")
+        else:
+            improve.append(f"Your eyes were on the screen {eyes}% of the time. Keep notes and second screens out of reach, and look at the camera when you speak.")
+    if seen["face_visible_percentage"] is not None and seen["face_visible_percentage"] < 90:
+        improve.append("Your face left the picture at times. Sit so your head and shoulders fill the frame, with light in front of you.")
+    if seen["tab_switches"]:
+        improve.append(f"You left the exam tab {seen['tab_switches']} time{'s' if seen['tab_switches'] > 1 else ''}. In a real exam that can end your application.")
+    else:
+        strengths.append("You stayed in the exam from start to finish.")
+    if pace is not None:
+        if pace > 170:
+            improve.append(f"You spoke at about {pace} words a minute, which is fast. Pause for a breath between points.")
+        elif pace < 100:
+            improve.append(f"You spoke at about {pace} words a minute, which is slow. Decide on your main point before you start talking.")
+        else:
+            strengths.append(f"You spoke at a comfortable pace, about {pace} words a minute.")
+    if fillers is not None:
+        if fillers >= 8:
+            improve.append(f"You used {fillers} filler words such as \"basically\" or \"you know\". A short silence sounds more confident.")
+        elif seen["speaking_seconds"] and seen["speaking_seconds"] >= 60:
+            strengths.append("You used few filler words.")
+    if pauses and pauses >= 4:
+        improve.append(f"You stopped for a long pause {pauses} times. Plan each answer as situation, action, result.")
+    return {
+        "strengths": strengths or ["Not enough was measured to name a strength."],
+        "areas_for_improvement": improve or ["Nothing stood out. Keep practising with new questions."],
+        "interpretation_note": "These are measurements. Looking away or pausing does not show dishonesty or a lack of confidence, and it does not change your scores.",
+    }
 
 
 @reports_bp.post("/behaviour")
@@ -43,28 +97,11 @@ def behaviour():
     user_id = int(get_jwt_identity())
     user = db.session.get(User, user_id)
     require_stage(user, "behaviour_analysis", "Complete the AI Interview before Behaviour Analysis.")
-    data = request.get_json(silent=True) or {}
-    indicators = data.get("indicators") if isinstance(data, dict) else None
-    indicators = indicators or {}
-    if not isinstance(indicators, dict):
-        return {"error": "Invalid behaviour indicators."}, 400
-    gaze = indicators.get("gaze_observations") or []
-    observations = {
-        "face_visible_percentage": number_or_none(indicators.get("face_visible_percentage"), 0, 100),
-        "gaze_observations": [str(item)[:200] for item in gaze[:50]] if isinstance(gaze, list) else [],
-        "speaking_seconds": number_or_none(indicators.get("speaking_seconds")),
-        "hesitation_count": number_or_none(indicators.get("hesitation_count")),
-        "camera_available": indicators.get("camera_available") is True,
-        "microphone_available": indicators.get("microphone_available") is True,
-    }
+    observations = behaviour_observations(user_id)
     report = BehaviourAnalysis(
         user_id=user_id,
         observations=observations,
-        communication_feedback={
-            "strengths": ["Interview response activity was captured when permitted."],
-            "areas_for_improvement": ["Use deliberate pauses and clear concise answers."],
-            "interpretation_note": "Facial and gaze indicators are measurements, not proof of confidence or honesty.",
-        },
+        communication_feedback=behaviour_feedback(observations),
     )
     db.session.add(report)
     complete_user_stage(user, "behaviour_analysis")
@@ -169,6 +206,7 @@ def final_report():
     behaviour = latest(BehaviourAnalysis, user_id)
     rejection = latest(RejectionAnalysis, user_id)
     roadmap = latest(LearningRoadmap, user_id)
+    review = InterviewEvaluation.query.filter_by(session_id=interview.id).first() if interview else None
 
     scores = {
         "resume_ats": analysis.ats_score if analysis else None,
@@ -191,6 +229,7 @@ def final_report():
         "overall_score": overall,
         "job_role_readiness": overall,
         "behaviour": behaviour.observations if behaviour else None,
+        "interview_verdict": review.evaluation.get("verdict") if review else None,
         "possible_rejection_reasons": rejection.report["possible_reasons"] if rejection else [],
         "learning_roadmap": roadmap.roadmap if roadmap else None,
         "strong_skills": analysis.strong_skills if analysis else [],
@@ -204,6 +243,15 @@ def final_report():
     complete_user_stage(user, "final_dashboard")
     db.session.commit()
     return report
+
+
+def supervision_lines(seen):
+    lines = []
+    if seen.get("eyes_on_screen_percentage") is not None:
+        lines.append(f"Eyes on the screen {seen['eyes_on_screen_percentage']}% of the time; looked away {seen.get('look_aways') or 0} times.")
+    if seen.get("tab_switches") is not None:
+        lines.append(f"Left the exam tab {seen['tab_switches']} times.")
+    return lines
 
 
 SCORE_LABELS = {
@@ -335,6 +383,11 @@ def final_pdf():
 
     section("Strong skills", skill_line(report.get("strong_skills")), "None found in the resume yet.")
     section("Skills to build", skill_line(report.get("missing_skills")), "The resume covers this role's core skills.")
+    if report.get("interview_verdict"):
+        section("Interview", [report["interview_verdict"]], "")
+    supervision = supervision_lines(report.get("behaviour") or {})
+    if supervision:
+        section("Exam supervision", supervision, "")
     section("Focus areas", report.get("possible_rejection_reasons"), "No major gaps found.")
     roadmap = report.get("learning_roadmap") or {}
     plan = [f"{pretty_skill(item.get('skill'))}: {', '.join(item.get('topics') or [])}" for item in roadmap.get("skills") or [] if isinstance(item, dict)]

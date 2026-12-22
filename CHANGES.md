@@ -1,4 +1,15 @@
-# VERITY fixes (19 December 2026)
+# VERITY changes
+
+## Supervised exam and voice interview (22 Dec 2026)
+
+- **Full screen from the moment the resume is submitted** until the interview is over. Leaving full screen covers the questions until the candidate goes back.
+- **Leaving the exam three times ends it.** Another tab, window or app counts once per trip. The first two show a warning; the third closes the exam on the server, so a reload or a new browser does not reopen it.
+- **Eye tracking in aptitude, coding and interview.** MediaPipe Face Landmarker runs in the browser. The picture never leaves the device; the server only gets seconds per state (on screen, away, no face, extra face). It never changes a score.
+- **Voice interview.** Ava or Noah asks HR questions out loud and reacts to the last answer. The microphone opens by itself, the words appear on screen, and the answer is sent after a few seconds of silence. Typing is the fallback when the browser has no speech recognition.
+- **Evaluation of the spoken answers:** three scores, a verdict, and a score with feedback for each answer, using measured pace, filler words and pauses.
+- **Behaviour report and PDF** now show what was measured during the exam.
+- **Camera in the 3D room** walks in slowly, like a person, instead of gliding quickly.
+- New tables: `exam_guards`, `interview_evaluations` (created on start, nothing existing is changed).
 
 ## Launch pass (20 Dec 2026)
 
@@ -18,6 +29,7 @@ Found by clicking through every stage in a real (headless Chromium) browser, wit
 
 Tests: 34 pass (was 33). Full browser run passes all 8 stages, PDF download and returning sign-in.
 
+## Fixes (19 December 2026)
 
 Fixes from the VERITY audit report. Backend tests: 20 of 20 pass (8 existing, 12 new). The frontend builds with no errors.
 

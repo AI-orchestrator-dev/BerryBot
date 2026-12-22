@@ -1,6 +1,8 @@
 import { lazy, Suspense, useState } from 'react'
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { MotionConfig } from 'motion/react'
+import { ExamEnded } from './components/Exam'
+import ExamProvider from './components/ExamProvider'
 import Shell, { StageGate } from './components/Shell'
 import { CameraProvider } from './lib/camera'
 import { statusOf, useWorkflow, WorkflowProvider } from './lib/workflow'
@@ -17,7 +19,12 @@ const Interview = lazy(() => import('./pages/Interview'))
 const signedIn = () => Boolean(localStorage.getItem('verity_token'))
 
 function Private() {
-  return signedIn() ? <WorkflowProvider><Outlet /></WorkflowProvider> : <Navigate to="/login" replace />
+  return signedIn() ? <WorkflowProvider><ExamProvider><Pages /></ExamProvider></WorkflowProvider> : <Navigate to="/login" replace />
+}
+
+function Pages() {
+  const { progress } = useWorkflow()
+  return progress?.exam?.ended ? <ExamEnded /> : <Outlet />
 }
 
 function Home() {

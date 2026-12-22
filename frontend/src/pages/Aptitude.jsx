@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import api from '../api'
+import CameraPreview from '../components/CameraPreview'
+import { CameraCheck } from '../components/Exam'
 import { StageGate } from '../components/Shell'
 import { Continue, ErrorNote, Meter, PageHead, Tags } from '../components/ui'
-import { CameraPreview, useCamera } from '../lib/camera'
+import { useCamera } from '../lib/camera'
 import { useCalm } from '../lib/env'
+import { useExam, useExamRound } from '../lib/exam'
 import { useWorkflow } from '../lib/workflow'
 
 const flip = {
@@ -37,31 +40,21 @@ function Results({ result }) {
 function Round() {
   const { refresh } = useWorkflow()
   const { cameraReady, cameraError, startCamera } = useCamera()
+  const { covered } = useExam()
   const calm = useCalm()
   const [attempt, setAttempt] = useState(null)
   const [[index, way], setPlace] = useState([0, 1])
   const [answers, setAnswers] = useState({})
-  const [violations, setViolations] = useState([])
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    // Only record proctoring events while a round is actually running.
-    if (!attempt || result) return undefined
-    const record = (type) => setViolations((items) => [...items, { type, severity: 'warning', timestamp: new Date().toISOString() }])
-    const onVisibility = () => { if (document.hidden) record('tab_switch') }
-    const onBlur = () => record('window_blur')
-    document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('blur', onBlur)
-    return () => { document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('blur', onBlur) }
-  }, [attempt, result])
+  useExamRound('aptitude', Boolean(attempt) && !result)
 
   async function begin() {
     setBusy(true)
     setError('')
     try {
-      await startCamera()
       const { data } = await api.post('/assessment/aptitude/start')
       setAttempt(data)
     } catch (err) {
@@ -75,7 +68,7 @@ function Round() {
     setBusy(true)
     setError('')
     try {
-      const { data } = await api.post(`/assessment/aptitude/${attempt.attempt_id}/submit`, { answers, violations })
+      const { data } = await api.post(`/assessment/aptitude/${attempt.attempt_id}/submit`, { answers })
       await refresh()
       setResult(data)
     } catch (err) {
@@ -92,7 +85,7 @@ function Round() {
   const go = useCallback((next) => setPlace(([now]) => (next < 0 || next >= total ? [now, 1] : [next, next > now ? 1 : -1])), [total])
 
   useEffect(() => {
-    if (!question || result || busy) return undefined
+    if (!question || result || busy || covered) return undefined
     const onKey = (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return
       const key = event.key.toUpperCase()
@@ -102,20 +95,18 @@ function Round() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [question, result, busy, index, go, cameraReady])
+  }, [question, result, busy, covered, index, go, cameraReady])
 
   if (result) return <Results result={result} />
 
   if (!attempt) return <>
     <PageHead title="Aptitude round">30 questions on numbers, logic, language, data and analysis. There is no time limit.</PageHead>
-    <section className="sheet split">
-      <CameraPreview />
-      <div className="split-side">
-        <h2>Your camera stays on</h2>
-        <p>It works like a supervised test: the picture stays in your browser and is never recorded or uploaded. Leaving this tab during the round is noted.</p>
-        <ErrorNote>{error || cameraError}</ErrorNote>
-        <button className="primary" disabled={busy} onClick={begin}>{busy ? 'Starting…' : error || cameraError ? 'Try again' : 'Turn on camera and start'}</button>
-      </div>
+    <section className="sheet">
+      <CameraCheck action="Start aptitude" busy={busy} onStart={begin}>
+        <h2>First, a camera check</h2>
+        <p>The camera follows your eyes during the round. The picture stays in your browser and is never recorded.</p>
+        <ErrorNote>{error}</ErrorNote>
+      </CameraCheck>
     </section>
   </>
 
