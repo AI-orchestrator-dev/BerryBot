@@ -68,7 +68,6 @@ def create_app(test_config=None):
     from .resume import resume_bp
     from .assessments import assessments_bp
     from .interview import interview_bp
-    from .proctor import proctor_bp
     from .reports import reports_bp
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
@@ -76,7 +75,6 @@ def create_app(test_config=None):
     app.register_blueprint(resume_bp, url_prefix="/api/resume")
     app.register_blueprint(assessments_bp, url_prefix="/api/assessment")
     app.register_blueprint(interview_bp, url_prefix="/api/interview")
-    app.register_blueprint(proctor_bp, url_prefix="/api/proctor")
     app.register_blueprint(reports_bp, url_prefix="/api/report")
 
     @app.errorhandler(PermissionError)

@@ -1,11 +1,8 @@
 import { useRef, useState } from 'react'
 import api from '../api'
-import CameraPreview from '../components/CameraPreview'
-import { CameraCheck } from '../components/Exam'
 import { StageGate } from '../components/Shell'
 import { ErrorNote, Icon, PageHead } from '../components/ui'
-import { useCamera } from '../lib/camera'
-import { useExamRound } from '../lib/exam'
+import { CameraPreview, useCamera } from '../lib/camera'
 import { useGo } from '../lib/workflow'
 
 const TEMPLATES = {
@@ -37,7 +34,7 @@ const solved = (result) => Boolean(result) && result.total > 0 && result.passed 
 
 function Round() {
   const go = useGo()
-  const { cameraReady, cameraError, startCamera } = useCamera()
+  const { cameraReady, cameraError, startCamera, stopCamera } = useCamera()
   const [attempt, setAttempt] = useState(null)
   const [language, setLanguage] = useState('Python 3')
   const [active, setActive] = useState(0)
@@ -54,12 +51,12 @@ function Round() {
   }
 
   const start = () => attemptTo('start', async () => {
+    await startCamera()
     const { data } = await api.post('/assessment/coding/start', { language })
     setSources(Object.fromEntries(data.questions.map((q) => [q.id, TEMPLATES[language] || ''])))
     setAttempt({ ...data, language })
   }, 'The round could not start. Try again.')
 
-  useExamRound('coding', Boolean(attempt))
   const question = attempt?.questions[active]
   const result = question && results[question.id]
   const shown = result?.test_results.find((test) => !test.passed) || result?.test_results[0]
@@ -71,17 +68,20 @@ function Round() {
 
   const submit = () => attemptTo('submit', async () => {
     await api.post(`/assessment/coding/${attempt.attempt_id}/submit`, { source_codes: sources })
+    stopCamera()
     await go('/interview')
   }, 'The round could not be submitted. Try again.')
 
   if (!attempt) return <>
     <PageHead title="Coding round">Three problems, one language. Your program reads input and prints the answer, then runs against sample tests. Hidden tests are added when you submit.</PageHead>
-    <section className="sheet">
-      <CameraCheck action="Start coding" busy={Boolean(busy)} onStart={start}>
+    <section className="sheet split">
+      <CameraPreview />
+      <div className="split-side">
         <label>Language<select value={language} onChange={(event) => setLanguage(event.target.value)}>{Object.keys(TEMPLATES).map((item) => <option key={item}>{item}</option>)}</select></label>
-        <p>You keep this language for all three problems. Your eyes are followed here too, and looking down at the keyboard is fine.</p>
-        <ErrorNote>{error}</ErrorNote>
-      </CameraCheck>
+        <p>You keep this language for all three problems. Your camera stays on and is never recorded.</p>
+        <ErrorNote>{error || cameraError}</ErrorNote>
+        <button className="primary" disabled={Boolean(busy)} onClick={start}>{busy ? 'Starting…' : cameraReady ? 'Start coding' : 'Turn on camera and start'}</button>
+      </div>
     </section>
   </>
 

@@ -34,7 +34,7 @@ export function WorkflowProvider({ children }) {
   // Loads once on mount; state is only set after the request returns.
   // oxlint-disable-next-line react/set-state-in-effect
   useEffect(() => { refresh() }, [refresh])
-  const value = useMemo(() => ({ progress, error, refresh, apply: setProgress }), [progress, error, refresh])
+  const value = useMemo(() => ({ progress, error, refresh }), [progress, error, refresh])
   return <WorkflowContext.Provider value={value}>{children}</WorkflowContext.Provider>
 }
 

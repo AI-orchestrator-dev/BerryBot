@@ -15,11 +15,8 @@ export function CameraProvider({ children }) {
   const [stream, setStream] = useState(null)
   const [cameraError, setCameraError] = useState('')
   const streamRef = useRef(null)
-  // True while the browser asks for permission, which takes the focus away.
-  const asking = useRef(false)
 
-  // audio: also ask for the microphone now, so no prompt interrupts later.
-  const startCamera = useCallback(async ({ audio = false } = {}) => {
+  const startCamera = useCallback(async () => {
     if (isLive(streamRef.current)) return streamRef.current
     const fail = (message) => {
       setCameraError(message)
@@ -28,19 +25,10 @@ export function CameraProvider({ children }) {
     if (!navigator.mediaDevices?.getUserMedia) return fail('Camera access needs a supported browser on localhost or HTTPS.')
     setCameraError('')
     let next
-    const video = { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }
-    asking.current = true
     try {
-      next = await navigator.mediaDevices.getUserMedia({ video, audio })
-        .catch((error) => {
-          if (!audio) throw error
-          return navigator.mediaDevices.getUserMedia({ video, audio: false }) // no microphone: answers are typed
-        })
-      next.getAudioTracks().forEach((track) => { track.stop(); next.removeTrack(track) })
+      next = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false })
     } catch (error) {
       return fail(explain(error))
-    } finally {
-      asking.current = false
     }
     if (!isLive(next)) {
       next.getTracks().forEach((track) => track.stop())
@@ -67,5 +55,19 @@ export function CameraProvider({ children }) {
 
   useEffect(() => () => streamRef.current?.getTracks().forEach((track) => track.stop()), [])
 
-  return <CameraContext.Provider value={{ stream, cameraError, cameraReady: isLive(stream), asking, startCamera, stopCamera }}>{children}</CameraContext.Provider>
+  return <CameraContext.Provider value={{ stream, cameraError, cameraReady: isLive(stream), startCamera, stopCamera }}>{children}</CameraContext.Provider>
+}
+
+export function CameraPreview({ className = '' }) {
+  const { stream, cameraReady } = useCamera()
+  const video = useRef(null)
+  useEffect(() => {
+    if (video.current) video.current.srcObject = stream || null
+  }, [stream, cameraReady])
+  return <div className={`camera ${className}`}>
+    {cameraReady
+      ? <video ref={video} autoPlay muted playsInline aria-label="Your camera" />
+      : <span className="camera-off">Camera off</span>}
+    {cameraReady && <span className="camera-live">Live</span>}
+  </div>
 }

@@ -2,13 +2,22 @@ import { lazy, Suspense, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { motion } from 'motion/react'
 import { STAGE_ROUTES } from '../api'
+import { useCamera } from '../lib/camera'
 import { hasWebGL, useCalm } from '../lib/env'
-import { useSignOut } from '../lib/session'
 import { STAGES, stageName, statusOf, useGo, useWorkflow } from '../lib/workflow'
 import { Continue, Icon, PageHead } from './ui'
 
 const Core = lazy(() => import('../three/Core'))
 const TONES = { completed: 'done', active: 'active', locked: 'locked' }
+
+export function useSignOut() {
+  const { stopCamera } = useCamera()
+  return () => {
+    stopCamera()
+    localStorage.clear()
+    window.location.href = '/login'
+  }
+}
 
 function Rail() {
   const { progress } = useWorkflow()

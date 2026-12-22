@@ -1,8 +1,7 @@
 import { useRef, useState } from 'react'
 import api from '../api'
 import { StageGate } from '../components/Shell'
-import { Continue, ErrorNote, Icon, Meter, PageHead, Tags } from '../components/ui'
-import { enterFullScreen, leaveFullScreen } from '../lib/exam'
+import { Continue, ErrorNote, Meter, PageHead, Tags } from '../components/ui'
 import { useWorkflow } from '../lib/workflow'
 
 const ROLES = ['Data Analyst', 'Data Engineer', 'Software Engineer', 'Python Developer', 'Java Developer', 'Full Stack Developer', 'Cloud Engineer', 'Machine Learning Engineer', 'Other']
@@ -62,7 +61,6 @@ export default function Resume() {
     event.preventDefault()
     if (!file) return setError('Choose your resume first.')
     if (!chosenRole) return setError('Choose the role you are aiming for.')
-    enterFullScreen() // straight from the click, as browsers require
     setBusy(true)
     setError('')
     try {
@@ -78,7 +76,6 @@ export default function Resume() {
       await refresh()
       setAnalysis(data.analysis)
     } catch (err) {
-      leaveFullScreen()
       setError(err.response?.data?.error || 'The resume could not be analysed. Try again.')
     } finally {
       setBusy(false)
@@ -95,12 +92,7 @@ export default function Resume() {
         </label>
         {role === 'Other' && <label>Name the role<input value={customRole} onChange={(event) => setCustomRole(event.target.value)} /></label>}
         <ErrorNote>{error}</ErrorNote>
-        <div className="rules"><h2>Your exam starts when you submit</h2><ul>
-          <li><Icon name="full" />It opens in full screen and stays there until your interview is over.</li>
-          <li><Icon name="tabs" />Stay in this tab. Leaving it three times ends the exam.</li>
-          <li><Icon name="eye" />Your camera follows where your eyes look. The picture never leaves your computer.</li>
-        </ul></div>
-        <button className="primary" disabled={busy}>{busy ? 'Reading your resume…' : 'Submit resume and start'}</button>
+        <button className="primary" disabled={busy}>{busy ? 'Reading your resume…' : 'Analyse resume'}</button>
       </div>
     </form> : <section className="sheet">
       <div className="meters two"><Meter label="ATS score" value={analysis.ats_score} hint="How well screening software can read it" /><Meter label="Role match" value={analysis.role_match_score} hint={`Skills in common with ${chosenRole}`} /></div>
