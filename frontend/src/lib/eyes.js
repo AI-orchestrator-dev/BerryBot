@@ -7,14 +7,16 @@ import binaryUrl from '@mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm?ur
 const EYE_TURN = 34 // degrees an eye turns between "straight" and "as far as it goes"
 const LIMITS = { side: 20, up: 15, down: 18 } // degrees from the middle of the screen
 const DOWN_AT_KEYBOARD = 34 // typing code means looking at the keys now and then
-const HOLD = { away: 1.4, no_face: 1.6, extra_face: 1.6 } // seconds before it counts
+const HOLD = { away: 1.4, no_face: 1.6, extra_face: 0 } // seconds before it counts; FaceWatch already waits
 const CALIBRATION_SAMPLES = 12
+
+export const visionFiles = { wasmLoaderPath: loaderUrl, wasmBinaryPath: binaryUrl }
 
 let landmarker
 export function loadEyeTracker() {
   landmarker ??= import('@mediapipe/tasks-vision')
     .then(({ FaceLandmarker }) => FaceLandmarker.createFromOptions(
-      { wasmLoaderPath: loaderUrl, wasmBinaryPath: binaryUrl },
+      visionFiles,
       {
         baseOptions: { modelAssetPath: '/models/face_landmarker.task', delegate: 'CPU' },
         runningMode: 'VIDEO',
@@ -34,11 +36,11 @@ const degrees = (radians) => (radians * 180) / Math.PI
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value))
 const median = (values) => [...values].sort((a, b) => a - b)[values.length >> 1]
 
-// Where the first face looks, in degrees: head turn plus eye turn. Positive x is
-// the candidate's left, positive y is up.
-export function readGaze(result) {
-  const shapes = result.faceBlendshapes?.[0]?.categories
-  const matrix = result.facialTransformationMatrixes?.[0]?.data
+// Where one face looks, in degrees: head turn plus eye turn. Positive x is the
+// candidate's left, positive y is up.
+export function readGaze(result, face = 0) {
+  const shapes = result.faceBlendshapes?.[face]?.categories
+  const matrix = result.facialTransformationMatrixes?.[face]?.data
   if (!shapes || !matrix) return null
   const shape = Object.fromEntries(shapes.map(({ categoryName, score }) => [categoryName, score]))
   const eyeX = (shape.eyeLookOutLeft + shape.eyeLookInRight - shape.eyeLookInLeft - shape.eyeLookOutRight) / 2
@@ -63,7 +65,7 @@ export class GazeJudge {
   }
 
   reset() {
-    this.totals = { watched: 0, on_screen: 0, away: 0, no_face: 0, extra_face: 0, look_aways: 0 }
+    this.totals = { watched: 0, on_screen: 0, away: 0, no_face: 0, extra_face: 0, look_aways: 0, extra_faces: 0 }
   }
 
   recalibrate() {
@@ -119,6 +121,7 @@ export class GazeJudge {
     else if (this.state !== seen && now - this.pending.since >= HOLD[seen]) {
       this.state = seen
       if (counting && seen === 'away') this.totals.look_aways += 1
+      if (counting && seen === 'extra_face') this.totals.extra_faces += 1
     }
     return this.state
   }
@@ -137,12 +140,20 @@ const EYE_RINGS = [
 ]
 const IRISES = [[468, 469], [473, 474]] // centre and one point on the rim
 
-// Draws the tracked eyes over the preview, so it is plain what is measured.
-export function drawEyes(canvas, video, landmarks, steady) {
+// Draws the tracked eyes over the preview, and a frame around everyone else, so
+// it is plain what is measured.
+export function drawEyes(canvas, video, landmarks, others, steady) {
   const { videoWidth, videoHeight } = video
   if (canvas.width !== videoWidth || canvas.height !== videoHeight) Object.assign(canvas, { width: videoWidth, height: videoHeight })
   const pen = canvas.getContext('2d')
   pen.clearRect(0, 0, videoWidth, videoHeight)
+  pen.strokeStyle = '#ff5a3c'
+  pen.lineWidth = Math.max(3, videoWidth / 150)
+  for (const { x, y, width, height } of others) {
+    pen.beginPath()
+    pen.roundRect(x - width * 0.12, y - height * 0.3, width * 1.24, height * 1.42, width * 0.16)
+    pen.stroke()
+  }
   if (!landmarks) return
   const at = (index) => [landmarks[index].x * videoWidth, landmarks[index].y * videoHeight]
   pen.strokeStyle = steady ? '#7fe3d8' : '#ffb84a'

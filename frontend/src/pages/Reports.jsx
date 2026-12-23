@@ -38,6 +38,7 @@ function behaviourFacts(seen) {
     ['Eyes on the screen', seen.eyes_on_screen_percentage == null ? 'Not tracked' : `${seen.eyes_on_screen_percentage}%`],
     ['Looked away', seen.look_aways == null ? null : `${seen.look_aways} ${seen.look_aways === 1 ? 'time' : 'times'}`],
     ['Face in the picture', seen.face_visible_percentage == null ? null : `${seen.face_visible_percentage}%`],
+    ['Someone else in the picture', seen.extra_faces ? `${seen.extra_faces} ${seen.extra_faces === 1 ? 'time' : 'times'}, ${minutes(seen.extra_face_seconds)}` : null],
     ['Left the exam', seen.tab_switches ? `${seen.tab_switches} ${seen.tab_switches === 1 ? 'time' : 'times'}` : 'Never'],
     ['Spoken answers', `${seen.answers_spoken} of ${seen.answers_total}`],
     ['Time speaking', seen.speaking_seconds ? minutes(seen.speaking_seconds) : null],

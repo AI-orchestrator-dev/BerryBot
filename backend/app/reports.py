@@ -44,6 +44,7 @@ def behaviour_observations(user_id):
         "eyes_on_screen_percentage": eyes.get("eyes_on_screen_percentage"),
         "face_visible_percentage": eyes.get("face_visible_percentage"),
         "look_aways": eyes.get("look_aways"),
+        "extra_faces": eyes.get("extra_faces"),
         "extra_face_seconds": eyes.get("extra_face_seconds"),
         "eye_rounds": eyes.get("rounds") or {},
         "tab_switches": len(guard.leaves or []) if guard else 0,
@@ -249,6 +250,9 @@ def supervision_lines(seen):
     lines = []
     if seen.get("eyes_on_screen_percentage") is not None:
         lines.append(f"Eyes on the screen {seen['eyes_on_screen_percentage']}% of the time; looked away {seen.get('look_aways') or 0} times.")
+    if seen.get("extra_faces"):
+        times = "once" if seen["extra_faces"] == 1 else f"{seen['extra_faces']} times"
+        lines.append(f"Someone else was in the picture {times}, {seen.get('extra_face_seconds') or 0} seconds in all.")
     if seen.get("tab_switches") is not None:
         lines.append(f"Left the exam tab {seen['tab_switches']} times.")
     return lines

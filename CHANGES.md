@@ -3,7 +3,9 @@
 ## Supervised exam and voice interview (22 Dec 2026)
 
 - **Full screen from the moment the resume is submitted** until the interview is over. Leaving full screen covers the questions until the candidate goes back.
-- **Leaving the exam three times ends it.** Another tab, window or app counts once per trip. The first two show a warning; the third closes the exam on the server, so a reload or a new browser does not reopen it.
+- **Leaving the exam three times ends it.** Another tab, window or app counts once per trip. The first two show a warning; the third ends the exam on the page at once and closes it on the server, so a reload or a new browser does not reopen it. Trips the server has not heard about yet are kept in the browser and sent again until it has, each counted once.
+- **Other people in the camera.** A second detector goes over the picture in overlapping squares, so it also finds small faces behind the candidate. Each extra face gets a red frame in the preview and a warning on the page, a round cannot start until the candidate is alone, and the report says how often and for how long.
+- **The site refuses a server without exam rules.** The 3D site was still wired to the old API, which ignored every tab switch; `/api/workflow` without an `exam` part now shows an error instead of an unsupervised exam.
 - **Eye tracking in aptitude, coding and interview.** MediaPipe Face Landmarker runs in the browser. The picture never leaves the device; the server only gets seconds per state (on screen, away, no face, extra face). It never changes a score.
 - **Voice interview.** Ava or Noah asks HR questions out loud and reacts to the last answer. The microphone opens by itself, the words appear on screen, and the answer is sent after a few seconds of silence. Typing is the fallback when the browser has no speech recognition.
 - **Evaluation of the spoken answers:** three scores, a verdict, and a score with feedback for each answer, using measured pace, filler words and pauses.

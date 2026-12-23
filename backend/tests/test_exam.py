@@ -1,5 +1,6 @@
 """Exam supervision and the spoken HR interview."""
 import json
+from datetime import datetime
 
 from app import db
 from app.models import AssessmentSession, InterviewSession, User
@@ -21,7 +22,7 @@ def leave(client, headers, **data):
 def test_third_tab_switch_ends_the_exam_for_good(client):
     headers = auth_headers(register(client))
     # Nothing counts before the resume is in.
-    assert leave(client, headers).get_json()["exam"] == {"active": False, "leaves": 0, "limit": 3, "ended": False}
+    assert leave(client, headers).get_json()["exam"] == {"active": False, "leaves": 0, "leave_ids": [], "limit": 3, "ended": False}
 
     set_stage(client, ["resume_upload"], "aptitude")
     attempt = client.post("/api/assessment/aptitude/start", headers=headers).get_json()
@@ -29,7 +30,7 @@ def test_third_tab_switch_ends_the_exam_for_good(client):
     assert client.get("/api/workflow", headers=headers).get_json()["exam"]["active"] is True
 
     body = leave(client, headers, reason="window").get_json()
-    assert body["exam"] == {"active": False, "leaves": 3, "limit": 3, "ended": True}
+    assert body["exam"] == {"active": False, "leaves": 3, "leave_ids": [], "limit": 3, "ended": True}
     assert {stage["status"] for stage in body["stages"]} == {"completed", "locked"}
     answers = {question["id"]: "A" for question in attempt["questions"]}
     blocked = [
@@ -46,6 +47,24 @@ def test_third_tab_switch_ends_the_exam_for_good(client):
     assert summary["ended"] and len(summary["leaves"]) == 3 and summary["scores"]["aptitude"] is None
 
 
+def test_a_tab_switch_sent_twice_counts_once(client):
+    headers = auth_headers(register(client))
+    set_stage(client, ["resume_upload", "aptitude"], "coding")
+    seen = [leave(client, headers, id=name).get_json()["exam"] for name in ("a", "a", "b", "b", "c", "c")]
+    assert [exam["leaves"] for exam in seen] == [1, 1, 2, 2, 3, 3]
+    assert [exam["ended"] for exam in seen] == [False] * 4 + [True] * 2
+    assert seen[-1]["leave_ids"] == ["a", "b", "c"]
+
+
+def test_a_late_tab_switch_keeps_its_own_time(client):
+    headers = auth_headers(register(client))
+    set_stage(client, ["resume_upload"], "aptitude")
+    for name, delay in (("a", 90), ("b", "x"), ("c", -5)):
+        leave(client, headers, id=name, seconds_ago=delay)
+    first, second, third = [datetime.fromisoformat(item["at"]) for item in client.get("/api/proctor", headers=headers).get_json()["leaves"]]
+    assert 89 < (second - first).total_seconds() < 95 and third >= second
+
+
 def test_switching_tabs_after_the_interview_is_not_counted(client):
     headers = auth_headers(register(client))
     set_stage(client, ["resume_upload", "aptitude", "coding", "ai_interview"], "behaviour_analysis")
@@ -57,7 +76,7 @@ def test_eye_tracking_adds_up_and_ignores_bad_numbers(client):
     set_stage(client, ["resume_upload", "aptitude", "coding"], "ai_interview")
     for data in (
         {"stage": "aptitude", "watched": 60, "on_screen": 54, "away": 6, "look_aways": 2},
-        {"stage": "ai_interview", "watched": 40, "on_screen": 30, "no_face": 10, "look_aways": 1},
+        {"stage": "ai_interview", "watched": 40, "on_screen": 30, "no_face": 10, "extra_face": 7, "look_aways": 1, "extra_faces": 2},
         {"stage": "ai_interview", "watched": "x", "on_screen": -5, "away": True, "look_aways": 1e9},
     ):
         assert client.post("/api/proctor/eyes", headers=headers, json=data).status_code == 200
@@ -66,6 +85,7 @@ def test_eye_tracking_adds_up_and_ignores_bad_numbers(client):
     assert client.post("/api/proctor/note", headers=headers, json={"type": "anything"}).status_code == 400
     eyes = client.get("/api/proctor", headers=headers).get_json()["eyes"]
     assert (eyes["eyes_on_screen_percentage"], eyes["face_visible_percentage"], eyes["look_aways"]) == (84, 90, 3)
+    assert (eyes["extra_faces"], eyes["extra_face_seconds"]) == (2, 7)
     assert eyes["rounds"]["aptitude"] == {"eyes_on_screen_percentage": 90, "look_aways": 2}
 
 

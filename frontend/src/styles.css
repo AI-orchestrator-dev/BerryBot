@@ -172,11 +172,14 @@ li.active .stage-dot { border: 5px solid #6fd0c6; }
 .camera-live.good::before { background: #6fd0c6; }
 .camera-live.warn { background: var(--marigold); color: #2a1a00; }
 .camera-live.warn::before { background: #82230f; }
+.camera-live.crowd { background: var(--brick); color: #fff; }
+.camera-live.crowd::before { background: #fff; }
 .camera-check { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: clamp(20px, 4vw, 56px); align-items: center; }
 .camera-check-side { display: grid; gap: 18px; justify-items: start; }
 .camera-check-side label { width: 100%; }
 .check-note { display: flex; gap: 10px; padding: 11px 14px; border-radius: 10px; background: var(--marigold-soft); color: #5a3a00; }
 .check-note.ready { background: var(--teal-soft); color: #114a45; }
+.check-note.crowd, .look-notice.extra_face { background: var(--brick); color: #fff; }
 .check-note .icon { flex: none; margin-top: .22em; }
 .glass .camera-check { grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .glass .camera-check .camera { aspect-ratio: 2; }
@@ -193,6 +196,7 @@ li.active .stage-dot { border: 5px solid #6fd0c6; }
 .rules .icon { flex: none; margin-top: .25em; color: var(--teal); }
 .look-notice { position: fixed; z-index: 40; top: 76px; left: 50%; display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 32px); padding: 13px 20px; border-radius: 13px; background: var(--marigold); color: #2a1a00; font-weight: 640; box-shadow: 0 14px 34px -12px #04161899; }
 .look-notice .icon { flex: none; font-size: 1.3rem; }
+@media (min-width: 861px) { .exam-content:has(> .shell) ~ .look-notice { top: 14px; } } /* clear of the question */
 .exam-cover, .ended { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; padding: 20px; overflow-y: auto; background: var(--petrol-deep); }
 .ended { position: static; min-height: 100dvh; }
 .exam-card { display: grid; gap: 18px; justify-items: start; width: min(540px, 100%); padding: clamp(24px, 5vw, 42px); border-radius: 22px; background: var(--paper); }

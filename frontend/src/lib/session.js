@@ -1,4 +1,5 @@
 import { useCamera } from './camera'
+import { LEAVES_KEY } from './leaves'
 
 export function firstName() {
   try {
@@ -12,7 +13,7 @@ export function useSignOut() {
   const { stopCamera } = useCamera()
   return () => {
     stopCamera()
-    localStorage.clear()
+    for (const key of Object.keys(localStorage)) if (!key.startsWith(LEAVES_KEY)) localStorage.removeItem(key)
     window.location.href = '/login'
   }
 }

@@ -23,6 +23,8 @@ export function WorkflowProvider({ children }) {
   const refresh = useCallback(async () => {
     try {
       const { data } = await api.get('/workflow')
+      // Never run an exam against a server that does not supervise it.
+      if (!data.exam) throw new Error('This server has no exam rules.')
       setProgress(data)
       setError('')
       return data

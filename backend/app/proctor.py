@@ -3,7 +3,7 @@
 The camera picture never reaches the server. The browser works out where the
 eyes point and sends only the number of seconds spent in each state.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
@@ -21,7 +21,7 @@ EXAM_STAGES = ("aptitude", "coding", "ai_interview")
 LEAVE_LIMIT = 3
 LEAVE_REASONS = ("tab", "window")
 EYE_SECONDS = ("watched", "on_screen", "away", "no_face", "extra_face")
-EYE_COUNTS = ("look_aways",)
+EYE_COUNTS = ("look_aways", "extra_faces")
 ENDED_MESSAGE = f"This exam has ended because the exam tab was left {LEAVE_LIMIT} times."
 
 
@@ -46,6 +46,7 @@ def exam_state(user_id, completed):
     return {
         "active": not ended and "resume_upload" in completed and "ai_interview" not in completed,
         "leaves": len(guard.leaves or []) if guard else 0,
+        "leave_ids": [item["id"] for item in (guard.leaves or []) if item.get("id")] if guard else [],
         "limit": LEAVE_LIMIT,
         "ended": ended,
     }
@@ -63,6 +64,7 @@ def eye_summary(user_id):
         "eyes_on_screen_percentage": share("on_screen", totals),
         "face_visible_percentage": 100 - share("no_face", totals),
         "look_aways": totals["look_aways"],
+        "extra_faces": totals["extra_faces"],
         "extra_face_seconds": round(totals["extra_face"]),
         "rounds": {
             stage: {"eyes_on_screen_percentage": share("on_screen", rounds[stage]), "look_aways": rounds[stage].get("look_aways", 0)}
@@ -76,6 +78,14 @@ def _payload():
     return data if isinstance(data, dict) else {}
 
 
+def _delay(data):
+    """How long the browser needed to get this through, up to a day."""
+    seconds = data.get("seconds_ago")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 86400:
+        return timedelta()
+    return timedelta(seconds=seconds)
+
+
 def _stage(data):
     stage = data.get("stage")
     return stage if stage in EXAM_STAGES else None
@@ -84,19 +94,26 @@ def _stage(data):
 @proctor_bp.post("/leave")
 @jwt_required()
 def leave():
-    """Count one switch away from the exam. The third one ends the exam."""
+    """Count one switch away from the exam. The third one ends the exam.
+
+    The browser repeats a request that got no answer, so each switch has an id.
+    """
     from .workflow import completed_stages, serialize
 
     user = db.session.get(User, int(get_jwt_identity()))
     if not user or not user.workflow:
         return {"error": "Workflow not initialized."}, 404
-    if not exam_state(user.id, completed_stages(user.workflow))["active"]:
-        return serialize(user.workflow)
+    exam = exam_state(user.id, completed_stages(user.workflow))
     data = _payload()
+    leave_id = data.get("id") if isinstance(data.get("id"), str) else ""
+    if not exam["active"] or leave_id[:40] in exam["leave_ids"]:
+        return serialize(user.workflow)
     guard = guard_for(user.id, create=True)
     reason = data.get("reason") if data.get("reason") in LEAVE_REASONS else "tab"
     now = datetime.now(timezone.utc)
-    guard.leaves = [*(guard.leaves or []), {"at": now.isoformat(), "stage": _stage(data), "reason": reason}]
+    guard.leaves = [*(guard.leaves or []), {
+        "id": leave_id[:40], "at": (now - _delay(data)).isoformat(), "stage": _stage(data), "reason": reason,
+    }]
     if len(guard.leaves) >= LEAVE_LIMIT:
         guard.ended_at = now
         AssessmentSession.query.filter_by(user_id=user.id, status="in_progress").update(

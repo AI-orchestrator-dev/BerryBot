@@ -5,6 +5,7 @@ import { ExamEnded } from './components/Exam'
 import ExamProvider from './components/ExamProvider'
 import Shell, { StageGate } from './components/Shell'
 import { CameraProvider } from './lib/camera'
+import { useExam } from './lib/exam'
 import { statusOf, useWorkflow, WorkflowProvider } from './lib/workflow'
 import { STAGE_ROUTES } from './api'
 import Aptitude from './pages/Aptitude'
@@ -23,8 +24,7 @@ function Private() {
 }
 
 function Pages() {
-  const { progress } = useWorkflow()
-  return progress?.exam?.ended ? <ExamEnded /> : <Outlet />
+  return useExam().ended ? <ExamEnded /> : <Outlet />
 }
 
 function Home() {

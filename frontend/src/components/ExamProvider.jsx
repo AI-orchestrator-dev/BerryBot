@@ -4,6 +4,8 @@ import api from '../api'
 import { useCamera } from '../lib/camera'
 import { canFullScreen, enterFullScreen, ExamContext, leaveFullScreen } from '../lib/exam'
 import { drawEyes, GazeJudge, loadEyeTracker, readGaze } from '../lib/eyes'
+import { FaceWatch, loadFaceFinder } from '../lib/faces'
+import { addLeave, sendLeaves, unsentLeaves } from '../lib/leaves'
 import { useWorkflow } from '../lib/workflow'
 import { ExamCover, LookNotice } from './Exam'
 
@@ -11,13 +13,14 @@ const EXAM_ROUTES = ['/resume', '/aptitude', '/coding', '/interview']
 const SAMPLE_MS = 150
 const REPORT_MS = 20000
 const OPEN_ROUND = 'verity_open_round'
+const NO_EYES = { status: 'off', progress: 0, look: 'on_screen', faces: 0 }
 
-// Watches the eyes for as long as the camera is on.
+// Watches the eyes, and for other people, for as long as the camera is on.
 function useEyes(stageRef) {
   const { stream } = useCamera()
   const judge = useRef(null)
   const canvases = useRef(new Set())
-  const [eyes, setEyes] = useState({ status: 'off', progress: 0, look: 'on_screen' })
+  const [eyes, setEyes] = useState(NO_EYES)
 
   const report = useCallback((stage) => {
     if (!stage || !judge.current || judge.current.totals.watched < 0.5) return
@@ -31,17 +34,20 @@ function useEyes(stageRef) {
     let round = null
     judge.current = new GazeJudge()
     const surfaces = canvases.current
-    const show = (next) => setEyes((now) => (now.status === next.status && now.progress === next.progress && now.look === next.look ? now : next))
+    const show = (next) => setEyes((now) => (Object.keys(next).every((key) => now[key] === next[key]) ? now : next))
     const video = document.createElement('video')
     Object.assign(video, { muted: true, playsInline: true, srcObject: stream })
 
     async function run() {
-      show({ status: 'loading', progress: 0, look: 'on_screen' })
+      show({ ...NO_EYES, status: 'loading' })
       let tracker
+      let watch
       try {
-        [tracker] = await Promise.all([loadEyeTracker(), video.play()])
+        const [eyeTracker, finder] = await Promise.all([loadEyeTracker(), loadFaceFinder().catch(() => null), video.play()])
+        tracker = eyeTracker
+        watch = new FaceWatch(finder)
       } catch {
-        if (!stopped) show({ status: 'unavailable', progress: 0, look: 'on_screen' })
+        if (!stopped) show({ ...NO_EYES, status: 'unavailable' })
         return
       }
       let failures = 0
@@ -50,18 +56,18 @@ function useEyes(stageRef) {
         try {
           const now = performance.now()
           const result = tracker.detectForVideo(video, now)
-          const faces = result.faceLandmarks.length
+          const { me, others, count } = watch.update(video, result.faceLandmarks)
           const stage = stageRef.current
           round = stage
-          const look = judge.current.update(now / 1000, faces, faces ? readGaze(result) : null, { counting: Boolean(stage), atKeyboard: stage === 'coding' })
-          for (const canvas of surfaces) drawEyes(canvas, video, result.faceLandmarks[0], look === 'on_screen')
+          const look = judge.current.update(now / 1000, count, me < 0 ? null : readGaze(result, me), { counting: Boolean(stage), atKeyboard: stage === 'coding' })
+          for (const canvas of surfaces) drawEyes(canvas, video, result.faceLandmarks[me], others, look === 'on_screen')
           const progress = Math.round(judge.current.progress * 4) / 4
-          show({ status: progress === 1 ? 'ready' : 'finding', progress, look: progress === 1 || faces !== 1 ? look : 'on_screen' })
+          show({ status: progress === 1 ? 'ready' : 'finding', progress, look: progress === 1 || count !== 1 ? look : 'on_screen', faces: count })
           failures = 0
         } catch {
           failures += 1
           if (failures > 20) {
-            show({ status: 'unavailable', progress: 0, look: 'on_screen' })
+            show({ ...NO_EYES, status: 'unavailable' })
             return
           }
         }
@@ -76,7 +82,7 @@ function useEyes(stageRef) {
       report(round)
       video.srcObject = null
       for (const canvas of surfaces) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height)
-      setEyes({ status: 'off', progress: 0, look: 'on_screen' })
+      setEyes(NO_EYES)
     }
   }, [stream, stageRef, report])
 
@@ -142,36 +148,46 @@ export default function ExamProvider({ children }) {
   const { stopCamera } = useCamera()
   const { pathname } = useLocation()
   const exam = progress?.exam
-  const active = Boolean(exam?.active)
   const stageRef = useRef(null)
   const full = useFullScreen()
   const [warning, setWarning] = useState(null)
+  const [inRound, setInRound] = useState(false)
   const { eyes, draw, report } = useEyes(stageRef)
 
-  const onLeave = useCallback(async (reason, stage) => {
-    setWarning((now) => ({ reason, leaves: (now?.leaves ?? exam?.leaves ?? 0) + 1 }))
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      try {
-        const { data } = await api.post('/proctor/leave', { reason, stage })
-        setWarning((now) => now && { ...now, leaves: data.exam.leaves })
-        apply(data)
-        return
-      } catch {
-        await new Promise((resolve) => { setTimeout(resolve, 1500) })
-      }
-    }
-  }, [apply, exam?.leaves])
+  // Leaves count here at once, so the last one ends the exam even when the
+  // server is slow to answer. An older answer never lowers the number.
+  const [unsent, setUnsent] = useState(unsentLeaves)
+  const [seen, setSeen] = useState(0)
+  const counted = exam ? exam.leaves + unsent.filter(({ id }) => !exam.leave_ids.includes(id)).length : 0
+  if (counted > seen) setSeen(counted)
+  const leaves = Math.max(counted, seen)
+  const ended = Boolean(exam && (exam.ended || (exam.active && leaves >= exam.limit)))
+  const active = Boolean(exam?.active) && !ended
+
+  const onSent = useCallback((data) => {
+    apply(data)
+    setUnsent(unsentLeaves())
+  }, [apply])
+  const onLeave = useCallback((reason, stage) => {
+    addLeave(reason, stage)
+    setUnsent(unsentLeaves())
+    setWarning({ reason })
+    sendLeaves(onSent)
+  }, [onSent])
+  useEffect(() => { sendLeaves(onSent) }, [onSent]) // left over from before a reload
   useLeaves(active, stageRef, onLeave)
 
   const beginRound = useCallback((stage) => {
     if (localStorage.getItem(OPEN_ROUND) === stage) api.post('/proctor/note', { type: 'round_reopened', stage }).catch(() => {})
     localStorage.setItem(OPEN_ROUND, stage)
     stageRef.current = stage
+    setInRound(true)
     const timer = setInterval(() => report(stage), REPORT_MS)
     return () => {
       clearInterval(timer)
       report(stage)
       stageRef.current = null
+      setInRound(false)
       localStorage.removeItem(OPEN_ROUND)
     }
   }, [report])
@@ -185,15 +201,15 @@ export default function ExamProvider({ children }) {
   // The exam is over: give the screen and the camera back.
   const inExam = active || EXAM_ROUTES.includes(pathname)
   useEffect(() => {
-    if (exam && (exam.ended || !inExam)) leaveFullScreen()
-    if (exam?.ended) stopCamera()
-  }, [exam, inExam, stopCamera])
+    if (exam && (ended || !inExam)) leaveFullScreen()
+    if (ended) stopCamera()
+  }, [exam, ended, inExam, stopCamera])
 
   const covered = active && (Boolean(warning) || (canFullScreen && !full))
-  const value = useMemo(() => ({ active, eyes, draw, beginRound, covered }), [active, eyes, draw, beginRound, covered])
+  const value = useMemo(() => ({ active, ended, eyes, draw, beginRound, covered }), [active, ended, eyes, draw, beginRound, covered])
   return <ExamContext.Provider value={value}>
     <div className="exam-content" inert={covered}>{children}</div>
-    {active && !covered && eyes.status === 'ready' && <LookNotice look={eyes.look} />}
-    {covered && <ExamCover warning={warning} limit={exam.limit} started={full} onReturn={async () => { await enterFullScreen(); setWarning(null) }} />}
+    {active && inRound && !covered && (eyes.status === 'ready' || eyes.look === 'extra_face') && <LookNotice look={eyes.look} />}
+    {covered && <ExamCover warning={warning} leaves={leaves} limit={exam.limit} started={full} onReturn={async () => { await enterFullScreen(); setWarning(null) }} />}
   </ExamContext.Provider>
 }
