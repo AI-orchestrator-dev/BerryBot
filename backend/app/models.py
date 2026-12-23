@@ -178,3 +178,23 @@ class FinalReport(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), unique=True, nullable=False)
     report = db.Column(db.JSON, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class ExamGuard(db.Model):
+    """One row per candidate: how often they left the exam and where they looked."""
+    __tablename__ = "exam_guards"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), unique=True, nullable=False)
+    leaves = db.Column(db.JSON, nullable=False, default=list)
+    notes = db.Column(db.JSON, nullable=False, default=list)
+    eyes = db.Column(db.JSON, nullable=False, default=dict)
+    ended_at = db.Column(db.DateTime, nullable=True)
+
+
+class InterviewEvaluation(db.Model):
+    """The evaluator's full written feedback for one interview."""
+    __tablename__ = "interview_evaluations"
+    id = db.Column(db.Integer, primary_key=True)
+    session_id = db.Column(db.Integer, db.ForeignKey("interview_sessions.id"), unique=True, nullable=False)
+    evaluation = db.Column(db.JSON, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))

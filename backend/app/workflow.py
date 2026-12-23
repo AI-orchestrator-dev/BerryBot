@@ -3,6 +3,7 @@ from flask_jwt_extended import get_jwt_identity, jwt_required
 
 from . import db
 from .models import User
+from .proctor import ensure_exam_open, exam_state
 
 workflow_bp = Blueprint("workflow", __name__)
 
@@ -40,10 +41,12 @@ def serialize(progress):
     completed = completed_stages(progress)
     current = stage_for_progress(progress)
     percentage = round(len(completed) / len(STAGES) * 100)
+    exam = exam_state(progress.user_id, completed)
     return {
         "completed": completed,
         "current": current,
         "percentage": percentage,
+        "exam": exam,
         "stages": [
             {
                 "key": stage,
@@ -51,7 +54,7 @@ def serialize(progress):
                     "completed"
                     if stage in completed
                     else "active"
-                    if stage == current
+                    if stage == current and not exam["ended"]
                     else "locked"
                 ),
             }
@@ -68,6 +71,7 @@ def is_stage_open(progress, stage):
 def require_stage(user, stage, message=None):
     if not user or not user.workflow:
         raise PermissionError("Workflow not initialized.")
+    ensure_exam_open(user.id)
     if stage in (user.workflow.completed_stages or []):
         raise PermissionError("This stage is already completed.")
     if not is_stage_open(user.workflow, stage):

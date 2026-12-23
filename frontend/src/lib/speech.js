@@ -28,12 +28,22 @@ class SpeechPlayer {
 
   position = () => (this.active ? (performance.now() - this.startedAt) / 1000 + this.offset : -1)
 
-  begin(text, duration) {
-    this.timeline = text
+  begin(timeline) {
+    this.timeline = timeline
     this.startedAt = performance.now()
     this.offset = 0
     this.active = true
-    this.duration = duration
+  }
+
+  quiet(timeline, onEnd) {
+    this.clearTimers()
+    const token = this.token
+    this.begin(timeline)
+    this.timers.push(setTimeout(() => {
+      if (token !== this.token) return
+      this.active = false
+      onEnd?.()
+    }, timeline.duration * 1000 + 250))
   }
 
   speak(text, { who, muted, onEnd }) {
@@ -48,46 +58,58 @@ class SpeechPlayer {
       this.clearTimers()
       onEnd?.()
     }
-    const runSilently = () => {
-      this.begin(timeline)
-      this.timers.push(setTimeout(finish, timeline.duration * 1000 + 250))
-    }
+    const runSilently = () => this.quiet(timeline, onEnd)
     const synth = window.speechSynthesis
     if (muted || !synth || !synth.getVoices().length) {
       runSilently()
       return
     }
-    const utterance = new SpeechSynthesisUtterance(text)
+    // One utterance per sentence: Chrome's online voices go silent after about
+    // fifteen seconds, and each new sentence puts the lips back in step.
     const voice = pickVoice(who)
-    if (voice) utterance.voice = voice
-    utterance.lang = voice?.lang || 'en-US'
-    utterance.pitch = who === 'male' && !voice ? 0.8 : 1
+    const parts = [...text.matchAll(/[^.!?]+[.!?]*["')]*\s*/g)].map((match) => ({ text: match[0], at: match.index }))
     let started = false
-    utterance.onstart = () => {
-      if (token !== this.token || started) return
-      started = true
-      this.begin(timeline)
-      this.timers.push(setTimeout(finish, timeline.duration * 2200 + 4000))
-    }
-    utterance.onboundary = (event) => {
-      if (token !== this.token || !this.active || (event.name && event.name !== 'word')) return
-      const word = timeline.words.find((item) => item.end > event.charIndex)
+    const syncTo = (index) => {
+      const word = timeline.words.find((item) => item.end > index)
       if (word) this.offset += word.start - this.position()
     }
-    utterance.onend = finish
-    utterance.onerror = () => {
-      if (started) finish()
-      else if (token === this.token) runSilently()
-    }
-    this.utterance = utterance // Chrome drops events if this is garbage collected
-    synth.speak(utterance)
+    this.utterances = parts.map((part, index) => { // kept, or Chrome drops their events
+      const utterance = new SpeechSynthesisUtterance(part.text)
+      if (voice) utterance.voice = voice
+      utterance.lang = voice?.lang || 'en-US'
+      utterance.rate = 0.97
+      utterance.pitch = who === 'male' && !voice ? 0.8 : 1
+      utterance.onstart = () => {
+        if (token !== this.token) return
+        if (!started) {
+          started = true
+          this.begin(timeline)
+          this.timers.push(setTimeout(finish, timeline.duration * 2200 + 6000))
+        }
+        syncTo(part.at)
+      }
+      utterance.onboundary = (event) => {
+        if (token !== this.token || !this.active || (event.name && event.name !== 'word')) return
+        syncTo(part.at + event.charIndex)
+      }
+      const next = () => {
+        if (token !== this.token) return
+        if (!started) runSilently()
+        else if (index === parts.length - 1) finish()
+      }
+      utterance.onend = next
+      utterance.onerror = next
+      return utterance
+    })
+    this.utterances.forEach((utterance) => synth.speak(utterance))
     this.timers.push(setTimeout(() => {
       if (started || token !== this.token) return
       started = true
-      utterance.onstart = utterance.onend = utterance.onerror = utterance.onboundary = null
+      this.utterances = []
+      this.token += 1 // events from the voice that never started no longer count
+      this.quiet(timeline, onEnd)
       synth.cancel()
-      runSilently()
-    }, 1800))
+    }, 2500))
   }
 
   clearTimers() {
@@ -112,62 +134,82 @@ export function useSpeechPlayer() {
   return player
 }
 
-export function useDictation(onText) {
+const PAUSE = 2.5 // seconds of silence that count as a long pause
+
+// Writes down what the candidate says until stop() is called. Browsers end
+// recognition by themselves after a while, so it is started again quietly.
+export function useDictation() {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
   const [listening, setListening] = useState(false)
-  const [interim, setInterim] = useState('')
-  const [error, setError] = useState('')
+  const [heard, setHeard] = useState({ final: '', interim: '' })
+  const [failed, setFailed] = useState('')
   const recognition = useRef(null)
-  const startedAt = useRef(0)
-  const seconds = useRef(0)
-  const handler = useRef(onText)
-  useEffect(() => { handler.current = onText }, [onText])
+  const wanted = useRef(false)
+  const timing = useRef({ first: 0, last: 0, pauses: 0 })
 
-  // discard: ignore words the browser finishes after an answer was sent.
-  const stop = useCallback(({ discard = false } = {}) => {
-    if (!recognition.current) return
-    if (discard) recognition.current.onresult = null
-    recognition.current.stop()
-  }, [])
-  const start = useCallback(() => {
-    if (!Recognition || recognition.current) return
+  const listen = useCallback(function listen() {
     const session = new Recognition()
     session.lang = navigator.language?.startsWith('en') ? navigator.language : 'en-US'
     session.continuous = true
     session.interimResults = true
     session.onresult = (event) => {
-      let pending = ''
+      const now = Date.now() / 1000
+      const clock = timing.current
+      clock.first ||= now - 0.6
+      if (clock.last && now - clock.last > PAUSE) clock.pauses += 1
+      clock.last = now
+      let final = ''
+      let interim = ''
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const text = event.results[i][0].transcript
-        if (event.results[i].isFinal) handler.current(text.trim())
-        else pending += text
+        if (event.results[i].isFinal) final += ` ${text}`
+        else interim += text
       }
-      setInterim(pending)
+      setHeard((now_) => ({ final: `${now_.final} ${final}`.replace(/\s+/g, ' ').trim(), interim: interim.trim() }))
     }
     session.onerror = (event) => {
       if (event.error === 'no-speech' || event.error === 'aborted') return
-      setError(event.error === 'not-allowed'
-        ? 'Microphone access is blocked. Allow it in your browser, or type your answer.'
-        : `Speech recognition stopped (${event.error}). Try again, or type your answer.`)
+      wanted.current = false
+      setFailed(event.error === 'not-allowed' || event.error === 'audio-capture'
+        ? 'Your microphone is blocked or missing, so please type your answer.'
+        : 'This browser could not turn your speech into text, so please type your answer.')
     }
     session.onend = () => {
-      if (startedAt.current) seconds.current += (Date.now() - startedAt.current) / 1000
-      startedAt.current = 0
+      if (recognition.current !== session) return
       recognition.current = null
-      setListening(false)
-      setInterim('')
+      if (wanted.current) setTimeout(() => { if (wanted.current && !recognition.current) listen() }, 150)
+      else setListening(false)
     }
-    setError('')
     recognition.current = session
-    startedAt.current = Date.now()
-    session.start()
-    setListening(true)
+    try { session.start() } catch { recognition.current = null }
   }, [Recognition])
 
-  useEffect(() => () => {
-    if (!recognition.current) return
-    recognition.current.onresult = null
-    recognition.current.stop()
+  // Words the browser finishes after stop() are dropped, never carried over.
+  const stop = useCallback(() => {
+    wanted.current = false
+    const session = recognition.current
+    recognition.current = null
+    if (session) {
+      session.onresult = null
+      session.abort()
+    }
+    setListening(false)
   }, [])
-  return { supported: Boolean(Recognition), listening, interim, error, start, stop, seconds }
+  const clear = useCallback(() => {
+    timing.current = { first: 0, last: 0, pauses: 0 }
+    setHeard({ final: '', interim: '' })
+  }, [])
+  const start = useCallback(() => {
+    if (!Recognition || wanted.current) return
+    wanted.current = true
+    setListening(true)
+    listen()
+  }, [Recognition, listen])
+  const measure = useCallback(() => {
+    const { first, last, pauses } = timing.current
+    return { spoken: Boolean(first), seconds: first ? Math.max(1, Math.round((last - first) * 10) / 10) : null, long_pauses: pauses }
+  }, [])
+
+  useEffect(() => stop, [stop])
+  return { supported: Boolean(Recognition) && !failed, listening, failed, text: `${heard.final} ${heard.interim}`.trim(), start, stop, clear, measure, timing }
 }

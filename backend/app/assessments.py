@@ -12,6 +12,7 @@ from .models import (
     InterviewSession, User, ProctoringViolation,
 )
 from .http_retry import request_with_retry
+from .proctor import ensure_exam_open
 from .workflow import complete_user_stage, require_stage
 
 assessments_bp = Blueprint("assessments", __name__)
@@ -165,6 +166,7 @@ def submit_aptitude(attempt_id):
     attempt = db.session.get(AptitudeAttempt, attempt_id)
     if not attempt or attempt.user_id != int(get_jwt_identity()):
         return {"error": "Aptitude attempt not found."}, 404
+    ensure_exam_open(attempt.user_id)
     if attempt.completed_at:
         return {"error": "This attempt is already submitted."}, 409
     data = request.get_json(silent=True) or {}
@@ -480,6 +482,7 @@ def run_code(attempt_id):
     attempt = db.session.get(CodingAttempt, attempt_id)
     if not attempt or attempt.user_id != int(get_jwt_identity()):
         return {"error": "Coding attempt not found."}, 404
+    ensure_exam_open(attempt.user_id)
     if attempt.completed_at:
         return {"error": "This coding round is already submitted."}, 409
     data = request.get_json(silent=True) or {}
@@ -572,6 +575,7 @@ def submit_coding(attempt_id):
     attempt = db.session.get(CodingAttempt, attempt_id)
     if not attempt or attempt.user_id != int(get_jwt_identity()):
         return {"error": "Coding attempt not found."}, 404
+    ensure_exam_open(attempt.user_id)
     if attempt.completed_at:
         return {"error": "This coding round is already submitted."}, 409
     data = request.get_json(silent=True) or {}

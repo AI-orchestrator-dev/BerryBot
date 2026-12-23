@@ -241,9 +241,11 @@ def test_provider_errors_are_not_shown_to_candidates(client, monkeypatch):
         return httpx2.Response(401, json={"type": "error", "error": {"type": "authentication_error", "message": "invalid api key sk-secret"}})
 
     fake_anthropic(monkeypatch, handler)
-    response = client.post("/api/interview/start", headers=headers, json={})
+    session = client.post("/api/interview/start", headers=headers, json={}).get_json()
+    for _ in range(5):
+        response = client.post(f"/api/interview/{session['session_id']}/answer", headers=headers, json={"answer": "An answer."})
+        assert "sk-secret" not in response.get_data(as_text=True)
     assert response.status_code == 503
-    assert "sk-secret" not in response.get_data(as_text=True)
 
 
 def test_reports_ignore_unscored_attempts_and_final_reload_stays_at_100(client):
@@ -310,7 +312,9 @@ def test_gemini_interview_uses_openai_compatible_endpoint(client, monkeypatch):
         return Reply()
 
     monkeypatch.setattr("app.http_retry.requests.request", fake_post)
-    response = client.post("/api/interview/start", headers=headers, json={})
+    session = client.post("/api/interview/start", headers=headers, json={}).get_json()
+    assert not calls  # the opening question never waits for the provider
+    response = client.post(f"/api/interview/{session['session_id']}/answer", headers=headers, json={"answer": "I like data."})
     assert response.status_code == 200
     assert response.get_json()["question"] == "Tell me about a project."
     assert calls == [("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "Bearer gemini-key", "gemini-3.8-flash")]
@@ -358,14 +362,13 @@ class LlmReply:
         return {"choices": [{"message": {"content": self.content}}]}
 
 
-def interview_ready(client):
-    headers = auth_headers(register(client))
-    set_stage(client, ["resume_upload", "aptitude", "coding"], "ai_interview")
-    return headers
+def ask_model(client):
+    from app.interview import llm_request
+    with client.application.app_context():
+        return llm_request([{"role": "system", "content": "s"}, {"role": "user", "content": "u"}])
 
 
 def test_llm_retries_rate_limits_then_falls_back_to_next_model(client, monkeypatch):
-    headers = interview_ready(client)
     gemini_env(monkeypatch, "gemini-3.5-flash-lite")
     models = []
 
@@ -374,26 +377,22 @@ def test_llm_retries_rate_limits_then_falls_back_to_next_model(client, monkeypat
         return LlmReply(429) if json["model"] == "gemini-3.8-flash" else LlmReply()
 
     monkeypatch.setattr("app.http_retry.requests.request", fake)
-    response = client.post("/api/interview/start", headers=headers, json={})
-    assert response.status_code == 200
+    text, error = ask_model(client)
+    assert text and error is None
     assert models == ["gemini-3.8-flash"] * 3 + ["gemini-3.5-flash-lite"]
 
 
 def test_llm_rate_limit_everywhere_gives_busy_message(client, monkeypatch):
-    headers = interview_ready(client)
     gemini_env(monkeypatch)
     monkeypatch.setattr("app.http_retry.requests.request", lambda method, url, headers, json, timeout: LlmReply(429))
-    response = client.post("/api/interview/start", headers=headers, json={})
-    assert response.status_code == 503
-    assert "busy" in response.get_json()["error"]
+    text, error = ask_model(client)
+    assert text is None and "busy" in error
 
 
 def test_llm_bad_key_is_not_retried_or_sent_to_fallback(client, monkeypatch):
-    headers = interview_ready(client)
     gemini_env(monkeypatch, "gemini-3.5-flash-lite")
     calls = []
     monkeypatch.setattr("app.http_retry.requests.request",
                         lambda method, url, headers, json, timeout: calls.append(json["model"]) or LlmReply(401))
-    response = client.post("/api/interview/start", headers=headers, json={})
-    assert response.status_code == 503
+    assert ask_model(client)[0] is None
     assert calls == ["gemini-3.8-flash"]
