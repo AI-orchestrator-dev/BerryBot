@@ -32,12 +32,31 @@ function aim(bone, child, target) {
   rotateWorld(bone, qC.setFromUnitVectors(tmpB, tmpC))
 }
 
-function twist(bone, child, angle) {
-  bone.updateWorldMatrix(true, false)
-  child.updateWorldMatrix(false, false)
-  bone.getWorldPosition(tmpA)
-  child.getWorldPosition(tmpB).sub(tmpA).normalize()
-  rotateWorld(bone, qC.setFromAxisAngle(tmpB, angle))
+// Where the hands are, which way the fingers point and where the back of the
+// hand faces. FOLDED: one hand lies over the other on the desk. OPEN: raised
+// while speaking, palms turned towards each other. Sides as the interviewer
+// sees them; x grows to their left, z towards the visitor.
+const hand = (wrist, fingers, back) => {
+  const x = V().set(...fingers).normalize()
+  const y = V().set(...back).negate() // the palm is on the bone's own +y side
+  y.addScaledVector(x, -x.dot(y)).normalize()
+  return { wrist: V().set(...wrist), turn: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, V().crossVectors(x, y))) }
+}
+export const HANDS = {
+  FOLDED: {
+    L: hand([0.09, 0.772, 0.34], [-0.9, -0.04, 0.42], [0.05, 1, 0.1]),
+    R: hand([-0.085, 0.81, 0.36], [0.93, -0.15, 0.3], [0.15, 1, 0.2]),
+  },
+  OPEN: {
+    L: hand([0.15, 0.86, 0.36], [-0.42, 0.3, 0.86], [0.75, 0.62, -0.1]),
+    R: hand([-0.15, 0.86, 0.36], [0.42, 0.3, 0.86], [-0.75, 0.62, -0.1]),
+  },
+  // Bend of each finger at its three joints, index to little finger, and how
+  // far it is drawn towards the middle finger.
+  FINGERS: { FOLDED: { bend: [0.06, 0.2, 0.14], together: [0.16, 0, -0.14, -0.28] }, OPEN: { bend: [0.12, 0.3, 0.2], together: [0.06, 0, -0.06, -0.12] } },
+  POLE: [0.75, -0.8, -0.25],
+  SHARE: 0.5,
+  THUMB: { FOLDED: [0, 0, 0], OPEN: [0, 0, 0] },
 }
 
 // Light sinks into skin and comes out a little redder past the shadow line.
@@ -121,7 +140,7 @@ export default class Interviewer {
     this.lean = 0
     this.talk = 0
     this.write = 0
-    this.gesture = { L: V(), R: V(), nextAt: 0, targetL: V(), targetR: V() }
+    this.gesture = { L: { open: 0, shift: V() }, R: { open: 0, shift: V() }, goalL: 0, goalR: 0, side: 0, nextAt: 0 }
     this.pointer = null
     this.eyeLine = 0
     this.elapsed = Math.random() * 50
@@ -169,7 +188,7 @@ export default class Interviewer {
     // Spine: a slight working lean plus breathing and slow weight shifts
     const breath = Math.sin(t * 1.35)
     const sway = Math.sin(t * 0.31) * 0.6 + Math.sin(t * 0.17 + 2) * 0.4
-    const pitch = 0.05 + this.lean * 0.055 + this.write * 0.06 + breath * 0.004
+    const pitch = 0.1 + this.lean * 0.055 + this.write * 0.06 + breath * 0.004
     euler.set(pitch, sway * 0.02 * calm, sway * 0.008 * calm)
     rotateWorld(b.Spine1, new THREE.Quaternion().setFromEuler(euler))
     euler.set(breath * 0.008, 0, 0)
@@ -187,72 +206,79 @@ export default class Interviewer {
     }
 
     this.gestures(t, dt, calm)
-    const g = this.gesture
-    // Resting: hands loosely together on the desk. Writing: right hand on pad.
-    const left = new THREE.Vector3(0.115, 0.782, 0.4).add(g.L)
-    const right = new THREE.Vector3(-0.1, 0.79, 0.41).add(g.R)
-    if (this.write > 0.01) {
-      right.lerp(new THREE.Vector3(-0.17 + Math.sin(t * 2.1) * 0.022 + Math.sin(t * 13) * 0.004, 0.785, 0.42 + Math.sin(t * 17) * 0.004), this.write)
-    }
-    this.arm('L', 1, left)
-    this.arm('R', -1, right)
+    this.arm('L', 1, this.gesture.L)
+    this.arm('R', -1, this.gesture.R)
   }
 
-  arm(side, sign, hand) {
+  // open: 0 with the hands folded on the desk, 1 when raised to make a point.
+  arm(side, sign, { open, shift }) {
     const b = this.bones
     const upper = b[`${side}_UpperArm`]
     const fore = b[`${side}_Forearm`]
     const wrist = b[`${side}_Hand`]
+    const { FOLDED, OPEN, FINGERS, THUMB } = HANDS
+    const target = V().lerpVectors(FOLDED[side].wrist, OPEN[side].wrist, open).add(shift)
+    const turn = new THREE.Quaternion().slerpQuaternions(FOLDED[side].turn, OPEN[side].turn, open)
+
+    // Two-bone IK with the elbow falling down and out
     upper.updateWorldMatrix(true, true)
     const s = upper.getWorldPosition(V())
     const l1 = s.distanceTo(fore.getWorldPosition(V()))
     const l2 = fore.getWorldPosition(V()).distanceTo(wrist.getWorldPosition(V()))
-    const dir = hand.clone().sub(s)
+    const dir = target.clone().sub(s)
     const d = Math.min(dir.length(), (l1 + l2) * 0.995)
     dir.normalize()
-    // Two-bone IK with the elbow falling down and out
     const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
     const height = Math.sqrt(Math.max(0, l1 * l1 - along * along))
-    const pole = new THREE.Vector3(sign * 0.75, -0.8, -0.25)
+    const pole = new THREE.Vector3(sign * HANDS.POLE[0], HANDS.POLE[1], HANDS.POLE[2])
     pole.addScaledVector(dir, -pole.dot(dir)).normalize()
     const elbow = s.clone().addScaledVector(dir, along).addScaledVector(pole, height)
     aim(upper, fore, elbow)
-    aim(fore, wrist, hand)
-    // Turn the palm towards the desk, sharing the twist along the forearm
-    const finger = b[`${side}_Finger2`]
-    twist(fore, wrist, sign * this.twistFore)
-    wrist.updateWorldMatrix(true, true)
-    const wp = wrist.getWorldPosition(V())
-    aim(wrist, finger, wp.clone().add(new THREE.Vector3(-sign * 0.95, -0.08 + (hand.y - 0.79) * 1.2, 0.62)))
-    twist(wrist, finger, sign * this.twistHand)
-    // Relaxed fingers
-    const curl = 0.3 + this.write * (side === 'R' ? 0.35 : 0)
+    aim(fore, wrist, target)
+
+    // The forearm takes half of the turn of the hand, as real arms do.
+    fore.updateWorldMatrix(true, false)
+    const axis = target.clone().sub(fore.getWorldPosition(V())).normalize()
+    const from = V().set(0, 1, 0).applyQuaternion(fore.getWorldQuaternion(new THREE.Quaternion()))
+    const to = V().set(0, 1, 0).applyQuaternion(turn)
+    for (const v of [from, to]) v.addScaledVector(axis, -axis.dot(v)).normalize()
+    const angle = Math.atan2(V().crossVectors(from, to).dot(axis), from.dot(to))
+    rotateWorld(fore, new THREE.Quaternion().setFromAxisAngle(axis, angle * HANDS.SHARE))
+    wrist.parent.updateWorldMatrix(true, false)
+    wrist.quaternion.copy(wrist.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(turn))
+
+    const mix = (key, i) => THREE.MathUtils.lerp(FINGERS.FOLDED[key][i], FINGERS.OPEN[key][i], open)
     for (let f = 1; f <= 4; f += 1) {
-      for (const [part, amount] of [['', 0.6], ['1', 1.2], ['2', 0.8]]) {
-        const bone = b[`${side}_Finger${f}${part}`]
-        if (bone) bone.rotateZ(-curl * amount * (1 + f * 0.08))
-      }
+      ;['', '1', '2'].forEach((part, joint) => b[`${side}_Finger${f}${part}`].rotateZ(mix('bend', joint) * (0.88 + f * 0.06)))
+      b[`${side}_Finger${f}`].rotateY(-sign * mix('together', f - 1))
     }
+    b[`${side}_Finger0`].rotateY(-sign * THREE.MathUtils.lerp(THUMB.FOLDED[0], THUMB.OPEN[0], open))
+    b[`${side}_Finger01`].rotateZ(THREE.MathUtils.lerp(THUMB.FOLDED[1], THUMB.OPEN[1], open))
+    b[`${side}_Finger02`].rotateZ(THREE.MathUtils.lerp(THUMB.FOLDED[2], THUMB.OPEN[2], open))
   }
 
+  // While speaking, the hands come up to make a point and settle again. The
+  // upper hand may move alone; the lower one never moves without it.
   gestures(t, dt, calm) {
     const g = this.gesture
+    const speaking = this.state === 'speaking'
+    if (!speaking) g.goalL = g.goalR = 0
     if (t > g.nextAt) {
-      const active = this.state === 'speaking' && Math.random() < 0.75 * calm
-      g.nextAt = t + (active ? between(0.7, 1.5) : between(1.2, 2.6))
-      const reach = active ? 1 : 0
-      const both = Math.random() < 0.4
-      g.targetR.set(reach * between(-0.09, -0.02), reach * between(0.05, 0.13), reach * between(0.0, 0.05))
-      if (both) g.targetL.set(reach * between(0.02, 0.09), reach * between(0.04, 0.12), reach * between(0, 0.05))
-      else g.targetL.set(0, 0, 0)
+      const active = speaking && Math.random() < 0.7 * calm
+      g.nextAt = t + (active ? between(1.2, 2.4) : between(1.4, 3))
+      g.goalR = active ? between(0.55, 1) : 0
+      g.goalL = active && Math.random() < 0.6 ? between(0.5, 1) : 0
+      g.side = between(-0.02, 0.05)
     }
-    const drift = 0.004 * calm
-    for (const key of ['L', 'R']) {
-      const target = key === 'L' ? g.targetL : g.targetR
-      const offset = key === 'L' ? 0 : 1.7
-      g[key].x = damp(g[key].x, target.x, 4.5, dt)
-      g[key].y = damp(g[key].y, target.y + (target.y > 0 ? Math.sin(t * 5 + offset) * 0.012 : 0), 4.5, dt)
-      g[key].z = damp(g[key].z, target.z + Math.sin(t * 0.7 + offset) * drift, 4.5, dt)
+    for (const [key, sign, goal, offset] of [['L', 1, g.goalL, 0], ['R', -1, g.goalR, 1.7]]) {
+      const h = g[key]
+      h.open = damp(h.open, goal, goal > h.open ? 3.6 : 2.6, dt)
+      const life = Math.min(1, h.open * 1.5) * calm
+      h.shift.set(
+        sign * g.side * h.open + Math.sin(t * 1.9 + offset) * 0.01 * life,
+        Math.sin(t * 4.2 + offset) * 0.011 * life,
+        Math.sin(t * 2.7 + offset) * 0.012 * life,
+      )
     }
   }
 
@@ -346,8 +372,5 @@ export default class Interviewer {
     this.easeMorph('browInnerUp', interest, 4, dt)
   }
 }
-
-Interviewer.prototype.twistFore = 0.75
-Interviewer.prototype.twistHand = 0.75
 
 const VISEMES = ['v_PP', 'v_FF', 'v_TH', 'v_DD', 'v_KK', 'v_CH', 'v_SS', 'v_nn', 'v_RR', 'v_aa', 'v_E', 'v_I', 'v_O', 'v_U']

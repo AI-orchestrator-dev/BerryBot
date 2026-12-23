@@ -12,6 +12,8 @@
 - **New 3D room.** An office modelled for this project: oak floor, walnut desk, slatted wall, plant and a photographed city outside. Its light is ray traced in Blender and stored in light maps, so it looks real and still runs on a laptop. The camera walks in at an easy pace, takes its seat, and the background falls out of focus.
 - **Up to 4K.** The 3D view starts at the screen's own resolution, moves up to 4K on fast computers and down on slow ones.
 - **Ava and Noah** have finer skin and fabric detail, glossy eyes and softer light on the skin.
+- **Natural hands.** Ava and Noah fold their hands on the desk, fingers bend the right way, and both hands gesture while they talk. The camera keeps them above the captions.
+- **The interviewer greets once.** It accepts "I don't know", moves on, and never asks for a typed answer.
 - New tables: `exam_guards`, `interview_evaluations` (created on start, nothing existing is changed).
 
 ## Launch pass (20 Dec 2026)

@@ -90,13 +90,13 @@ function Person({ who, stateRef, speechRef, trackPointer, reducedMotion }) {
 const SHOTS = {
   welcome: [[-0.5, 1.3, 2.25], [0.1, 0.99, 0], 28],
   lobby: [[0.1, 1.26, 2.15], [0.36, 1.0, 0], 28],
-  session: [[0.05, 1.22, 2.2], [0, 0.88, 0], 30],
+  session: [[0.05, 1.26, 2.3], [0, 0.7, 0], 38], // hands stay above the captions
   results: [[0.2, 1.24, 2.05], [0.4, 1.0, 0], 28],
 }
 const PORTRAIT_SHOTS = {
   welcome: [[0, 1.26, 2.2], [0, 0.86, 0], 36],
   lobby: [[0, 1.26, 2.3], [0, 0.66, 0], 38],
-  session: [[0, 1.26, 2.3], [0, 0.84, 0], 38],
+  session: [[0, 1.26, 2.3], [0, 0.74, 0], 38],
   results: [[0, 1.26, 2.3], [0, 0.66, 0], 38],
 }
 // Visitors come in from the door, standing, and take their seat at the desk.

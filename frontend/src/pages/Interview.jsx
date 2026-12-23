@@ -256,7 +256,7 @@ export default function Interview() {
   const total = session?.total_questions || 5
   const status = {
     speaking: `${person.name} is speaking`,
-    thinking: number >= total ? `${person.name} is reviewing your interview` : `${person.name} is taking notes`,
+    thinking: number >= total ? `${person.name} is reviewing your interview` : `${person.name} is thinking about your answer`,
     listening: voice ? 'Listening to you' : 'Your turn to answer',
     idle: `${person.name} is waiting for you`,
     pleased: 'Interview finished',
