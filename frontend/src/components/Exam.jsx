@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import api from '../api'
 import { useCamera } from '../lib/camera'
 import { useExam } from '../lib/exam'
 import { useWorkflow } from '../lib/workflow'
-import { useSignOut } from '../lib/session'
 import CameraPreview from './CameraPreview'
 import { ErrorNote, Icon, Meter } from './ui'
 
@@ -19,9 +19,9 @@ export function LookNotice({ look }) {
 }
 
 // Hides the questions until the candidate is back in full screen.
-export function ExamCover({ warning, leaves, limit, started, onReturn }) {
+export function ExamCover({ warning, leaves, limit, started, ticking, onReturn }) {
   const button = useRef(null)
-  const signOut = useSignOut()
+  const navigate = useNavigate()
   useEffect(() => { button.current?.focus() }, [])
   return <div className="exam-cover">
     <section className="exam-card" role="alertdialog" aria-labelledby="cover-title" aria-describedby="cover-text">
@@ -35,8 +35,9 @@ export function ExamCover({ warning, leaves, limit, started, onReturn }) {
           <h1 id="cover-title">Your exam runs in full screen</h1>
           <p id="cover-text">Go back to full screen to see your questions. Your answers are still here.</p>
         </>}
+      {ticking && <p className="check-note"><Icon name="clock" />The round’s timer is still running.</p>}
       <button ref={button} className="primary" onClick={onReturn}>{warning && started ? 'Continue my exam' : 'Go to full screen'}</button>
-      {!warning && <button className="link" onClick={signOut}>Sign out and continue later</button>}
+      {!warning && <button className="link" onClick={() => navigate('/')}>Leave and continue later</button>}
     </section>
   </div>
 }
@@ -90,7 +91,6 @@ const ROUND_NAMES = { aptitude: 'during aptitude', coding: 'during coding', ai_i
 const RESULT_NAMES = { role_match: 'Role match', aptitude: 'Aptitude', coding: 'Coding', interview: 'Interview' }
 
 export function ExamEnded() {
-  const signOut = useSignOut()
   const saved = useWorkflow().progress.exam.ended
   const [summary, setSummary] = useState(null)
   useEffect(() => { if (saved) api.get('/proctor').then(({ data }) => setSummary(data)).catch(() => {}) }, [saved])
@@ -99,12 +99,12 @@ export function ExamEnded() {
     <section className="exam-card">
       <div className="wordmark">Verity</div>
       <h1>Your exam has ended</h1>
-      <p>You left the exam three times, so it closed and can’t be reopened. The round you were in is not scored.</p>
+      <p>You left the exam three times, so this one is closed. The round you were in is not scored. You can start another exam whenever you like.</p>
       {summary && <>
         <ol className="leaves">{summary.leaves.map((item) => <li key={item.at}><time dateTime={item.at}>{new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>{item.reason === 'tab' ? 'Switched to another tab' : 'Switched to another window'} {ROUND_NAMES[item.stage] || 'between rounds'}</li>)}</ol>
         {scores.length > 0 && <><h2>What you finished</h2><div className="meters">{scores.map(([key, value]) => <Meter key={key} label={RESULT_NAMES[key]} value={value} />)}</div></>}
       </>}
-      <button className="primary" onClick={signOut}>Sign out</button>
+      <div className="sheet-foot"><Link className="primary" to="/new">Start a new exam</Link><Link className="ghost" to="/">Go to my dashboard</Link></div>
     </section>
   </main>
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import api, { STAGE_ROUTES, wakeServer } from '../api'
+import api, { wakeServer } from '../api'
 import { ErrorNote } from '../components/ui'
 import RoomStage from '../three/RoomStage'
 
@@ -29,8 +29,7 @@ export default function Auth() {
       const { data } = await api.post(isLogin ? '/auth/login' : '/auth/register', isLogin ? { email: form.email, password: form.password } : form)
       localStorage.setItem('verity_token', data.access_token)
       localStorage.setItem('verity_user', JSON.stringify(data.user))
-      const { data: workflow } = await api.get('/workflow')
-      navigate(STAGE_ROUTES[workflow.current] || '/resume')
+      navigate('/')
     } catch (err) {
       setError(err.response?.data?.error || 'The VERITY server is not responding. Wait a minute, then try again.')
       setBusy(false)
@@ -42,7 +41,7 @@ export default function Auth() {
     <div className="welcome-copy">
       <div className="wordmark">Verity</div>
       <h1>Practise the whole hiring process before it counts</h1>
-      <p>Resume check, aptitude, coding and a face-to-face interview with Ava or Noah. You leave with a report on what to improve.</p>
+      <p>Ten minutes a day, or a full exam whenever you like: aptitude, coding and an interview with Ava or Noah, who have read your resume.</p>
     </div>
     <section className="welcome-form" aria-label={isLogin ? 'Sign in' : 'Create account'}>
       <div className="switch" role="group" aria-label="Choose sign in or create account">

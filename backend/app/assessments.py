@@ -5,13 +5,18 @@ import time
 import requests
 from flask import Blueprint, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
+from sqlalchemy.exc import IntegrityError
 
 from . import db
 from .models import (
     AssessmentSession, AptitudeAttempt, CodingAttempt, CodingSubmission,
-    InterviewSession, User, ProctoringViolation,
+    LiveQuestions, ProctoringViolation, User,
 )
+from .aptitude_bank import build_round, question as aptitude_question
+from .coding_bank import pick_problems
+from .exams import EARLIER_EXAM, clock, exam_number, in_current_exam, past_grace, round_limit, scoped, time_is_up
 from .http_retry import request_with_retry
+from .live import RESUME_CATEGORY, RESUME_QUESTIONS, bank_quiz, exam_resume, write_quiz
 from .proctor import ensure_exam_open
 from .workflow import complete_user_stage, require_stage
 
@@ -20,18 +25,6 @@ assessments_bp = Blueprint("assessments", __name__)
 
 def current_user():
     return db.session.get(User, int(get_jwt_identity()))
-
-
-def aptitude_question(question_id, category, difficulty, prompt, options, answer, explanation):
-    return {
-        "id": question_id,
-        "category": category,
-        "difficulty": difficulty,
-        "prompt": prompt,
-        "options": [{"key": chr(65 + index), "text": text} for index, text in enumerate(options)],
-        "answer": answer,
-        "explanation": explanation,
-    }
 
 
 APTITUDE_BANK = [
@@ -69,46 +62,6 @@ APTITUDE_BANK = [
     aptitude_question("q30", "Analytical Reasoning", "Hard", "A team of 3 is selected from A, B, C, D. A and C must be selected, and B cannot be selected. Which team is valid?", ["A, B, C", "A, C, D", "B, C, D", "A, B, D"], "B", "A and C are required while B is excluded, so the team must be A, C, D."),
 ]
 
-CODING_BANK = [
-    {"id": "two-sum", "title": "Two Sum", "difficulty": "Easy", "description": "Return indices of two numbers that add to a target.", "input_format": "First line: space-separated integers. Second line: target integer.", "output_format": "Two zero-based indices separated by a space.", "constraints": "At least one valid pair", "examples": [{"input": "2 7 11 15\n9", "output": "0 1"}]},
-    {"id": "group-anagrams", "title": "Group Anagrams", "difficulty": "Medium", "description": "Group strings that contain the same letters.", "input_format": "One lowercase word per line until end of input.", "output_format": "Print each group on its own line, with words and groups sorted alphabetically.", "constraints": "Lowercase strings", "examples": [{"input": "eat\ntea\ntan\nate\nnat\nbat", "output": "ate eat tea\nbat\nnat tan"}]},
-    {"id": "longest-valid-parentheses", "title": "Longest Valid Parentheses", "difficulty": "Hard", "description": "Find the longest valid balanced parentheses substring.", "input_format": "A string containing ( and ).", "output_format": "The maximum length as an integer.", "constraints": "Length up to 30000", "examples": [{"input": ")(()())", "output": "6"}]},
-]
-
-CODING_TEST_CASES = {
-    "two-sum": {
-        "visible_test_cases": [
-            {"id": "sample", "input": "2 7 11 15\n9\n", "expected_output": "0 1\n"},
-            {"id": "non-adjacent", "input": "3 2 4\n6\n", "expected_output": "1 2\n"},
-        ],
-        "hidden_test_cases": [
-            {"id": "negative-values", "input": "-3 4 3 90\n0\n", "expected_output": "0 2\n"},
-            {"id": "later-pair", "input": "1 5 8 12\n13\n", "expected_output": "1 2\n"},
-        ],
-    },
-    "group-anagrams": {
-        "visible_test_cases": [
-            {"id": "sample", "input": "eat\ntea\ntan\nate\nnat\nbat\n", "expected_output": "ate eat tea\nbat\nnat tan\n"},
-            {"id": "single-group", "input": "abc\nbca\ncab\n", "expected_output": "abc bca cab\n"},
-        ],
-        "hidden_test_cases": [
-            {"id": "separate-groups", "input": "ab\nba\ncd\ndc\n", "expected_output": "ab ba\ncd dc\n"},
-            {"id": "single-word", "input": "listen\n", "expected_output": "listen\n"},
-        ],
-    },
-    "longest-valid-parentheses": {
-        "visible_test_cases": [
-            {"id": "sample", "input": ")(()())\n", "expected_output": "6\n"},
-            {"id": "unmatched-open", "input": "(()\n", "expected_output": "2\n"},
-        ],
-        "hidden_test_cases": [
-            {"id": "unmatched-close", "input": "())\n", "expected_output": "2\n"},
-            {"id": "empty", "input": "\n", "expected_output": "0\n"},
-        ],
-    },
-}
-
-
 def public_aptitude_questions(questions):
     return [
         {key: value for key, value in question.items() if key not in ("answer", "explanation")}
@@ -132,6 +85,42 @@ def clean_violations(violations):
     return cleaned
 
 
+def resume_questions(user_id, seen):
+    """Written live for this exam where the AI managed it, topped up from the bank."""
+    prepared = LiveQuestions.query.filter_by(user_id=user_id, exam_number=exam_number(user_id)).first()
+    live = list(prepared.questions) if prepared else []
+    role, skills, _missing, _text = exam_resume(user_id)
+    rng = random.SystemRandom()
+    return live[:RESUME_QUESTIONS] + bank_quiz(rng, role, skills, RESUME_QUESTIONS - len(live), seen, RESUME_CATEGORY)
+
+
+@assessments_bp.post("/prepare")
+@jwt_required()
+def prepare():
+    """Write this exam's resume questions while the candidate reads their resume result."""
+    user = current_user()
+    require_stage(user, "aptitude", "Complete the resume stage first.")
+    number = exam_number(user.id)
+    if LiveQuestions.query.filter_by(user_id=user.id, exam_number=number).first():
+        return {"ready": True}
+    if scoped(AptitudeAttempt, user.id).first():
+        return {"ready": False}
+    role, _skills, _missing, text = exam_resume(user.id)
+    avoid = [
+        question["prompt"]
+        for row in LiveQuestions.query.filter_by(user_id=user.id).order_by(LiveQuestions.id) for question in row.questions
+    ]
+    db.session.rollback()  # no open transaction while the AI writes
+    questions = write_quiz(role or "this role", text, RESUME_QUESTIONS, "Medium", avoid)
+    if questions:
+        db.session.add(LiveQuestions(user_id=user.id, exam_number=number, questions=questions))
+        try:
+            db.session.commit()
+        except IntegrityError:  # a second tab was faster
+            db.session.rollback()
+    return {"ready": bool(questions)}
+
+
 @assessments_bp.post("/aptitude/start")
 @jwt_required()
 def start_aptitude():
@@ -140,7 +129,7 @@ def start_aptitude():
     # One attempt per candidate: a page reload resumes the open attempt instead of
     # creating a fresh one.
     open_attempt = (
-        AptitudeAttempt.query.filter_by(user_id=user.id, completed_at=None)
+        scoped(AptitudeAttempt, user.id).filter_by(completed_at=None)
         .order_by(AptitudeAttempt.id.desc())
         .first()
     )
@@ -149,30 +138,68 @@ def start_aptitude():
             "attempt_id": open_attempt.id,
             "session_id": open_attempt.session_id,
             "questions": public_aptitude_questions(open_attempt.questions),
+            "answers": open_attempt.answers or {},
+            **clock(db.session.get(AssessmentSession, open_attempt.session_id)),
         }
-    session = AssessmentSession(user_id=user.id, module="aptitude")
+    session = AssessmentSession(user_id=user.id, module="aptitude", metadata_json={"limit_seconds": round_limit(user.id, "aptitude")})
     db.session.add(session)
     db.session.flush()
-    questions = random.sample(APTITUDE_BANK, len(APTITUDE_BANK))
-    attempt = AptitudeAttempt(user_id=user.id, session_id=session.id, questions=questions)
+    seen = {
+        question["id"]: attempt.id
+        for attempt in AptitudeAttempt.query.filter_by(user_id=user.id).order_by(AptitudeAttempt.id)
+        for question in attempt.questions
+    }
+    questions = build_round(APTITUDE_BANK, seen) + resume_questions(user.id, seen)
+    attempt = AptitudeAttempt(user_id=user.id, session_id=session.id, questions=questions, answers={})
     db.session.add(attempt)
     db.session.commit()
-    return {"attempt_id": attempt.id, "session_id": session.id, "questions": public_aptitude_questions(questions)}
+    return {"attempt_id": attempt.id, "session_id": session.id, "questions": public_aptitude_questions(questions), "answers": {}, **clock(session)}
+
+
+def open_round(model, attempt_id):
+    """Return (attempt, session, None), or (None, None, error reply)."""
+    attempt = db.session.get(model, attempt_id)
+    if not attempt or attempt.user_id != int(get_jwt_identity()):
+        name = "Aptitude" if model is AptitudeAttempt else "Coding"
+        return None, None, ({"error": f"{name} attempt not found."}, 404)
+    if not in_current_exam(attempt):
+        return None, None, ({"error": EARLIER_EXAM}, 409)
+    ensure_exam_open(attempt.user_id)
+    if attempt.completed_at:
+        message = "This attempt is already submitted." if model is AptitudeAttempt else "This coding round is already submitted."
+        return None, None, ({"error": message}, 409)
+    return attempt, db.session.get(AssessmentSession, attempt.session_id), None
+
+
+@assessments_bp.post("/aptitude/<int:attempt_id>/save")
+@jwt_required()
+def save_aptitude(attempt_id):
+    """Keep the answers so far, so a reload or a lost connection loses nothing."""
+    attempt, session, problem = open_round(AptitudeAttempt, attempt_id)
+    if problem:
+        return problem
+    if past_grace(session):
+        return {"error": "The time for this round is over."}, 409
+    answers = (request.get_json(silent=True) or {}).get("answers")
+    keys = {question["id"] for question in attempt.questions}
+    if not isinstance(answers, dict) or not set(answers) <= keys or not all(choice in ("A", "B", "C", "D") for choice in answers.values()):
+        return {"error": "These answers could not be saved."}, 400
+    attempt.answers = answers
+    db.session.commit()
+    return clock(session)
 
 
 @assessments_bp.post("/aptitude/<int:attempt_id>/submit")
 @jwt_required()
 def submit_aptitude(attempt_id):
-    attempt = db.session.get(AptitudeAttempt, attempt_id)
-    if not attempt or attempt.user_id != int(get_jwt_identity()):
-        return {"error": "Aptitude attempt not found."}, 404
-    ensure_exam_open(attempt.user_id)
-    if attempt.completed_at:
-        return {"error": "This attempt is already submitted."}, 409
+    attempt, session, problem = open_round(AptitudeAttempt, attempt_id)
+    if problem:
+        return problem
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
         return {"error": "Submission details must be an object."}, 400
-    answers = data.get("answers") or {}
+    # Long after the end only what was saved in time counts.
+    answers = (attempt.answers or {}) if past_grace(session) else data.get("answers") or {}
     violations = clean_violations(data.get("violations") or [])
     if violations is None:
         return {"error": "Proctoring events must be a list of objects."}, 400
@@ -180,7 +207,7 @@ def submit_aptitude(attempt_id):
     terminated = data.get("terminated") is True
     if not isinstance(answers, dict) or not set(answers).issubset(question_ids):
         return {"error": "One or more submitted question IDs are invalid."}, 400
-    if not terminated and set(answers) != question_ids:
+    if not terminated and not time_is_up(session) and set(answers) != question_ids:
         return {"error": "Answer every aptitude question before submitting."}, 400
     valid_choices = {option["key"] for question in attempt.questions for option in question["options"]}
     if any(choice not in valid_choices for choice in answers.values()):
@@ -224,7 +251,6 @@ def submit_aptitude(attempt_id):
             severity=violation.get("severity", "warning"),
             details=violation,
         ))
-    session = db.session.get(AssessmentSession, attempt.session_id)
     session.status = "terminated" if terminated else "completed"
     session.completed_at = db.func.now()
     # A terminated attempt is final too. Otherwise a candidate could end an attempt
@@ -267,26 +293,33 @@ def start_coding():
     if language not in JUDGE0_LANGUAGES:
         return {"error": "Choose a supported programming language."}, 400
     open_attempt = (
-        CodingAttempt.query.filter_by(user_id=user.id, completed_at=None)
+        scoped(CodingAttempt, user.id).filter_by(completed_at=None)
         .order_by(CodingAttempt.id.desc())
         .first()
     )
     if open_attempt:
-        open_attempt.language = language
+        open_session = db.session.get(AssessmentSession, open_attempt.session_id)
+        if not saved_sources(open_session):  # code already written keeps its language
+            open_attempt.language = language
         db.session.commit()
         return {
             "attempt_id": open_attempt.id,
             "session_id": open_attempt.session_id,
             "questions": public_coding_questions(open_attempt.questions),
             "runner_available": judge0_ready(),
+            "sources": saved_sources(open_session),
+            "language": open_attempt.language,
+            **clock(open_session),
         }
-    session = AssessmentSession(user_id=user.id, module="coding")
+    session = AssessmentSession(user_id=user.id, module="coding", metadata_json={"limit_seconds": round_limit(user.id, "coding")})
     db.session.add(session)
     db.session.flush()
-    questions = [
-        {**question, **CODING_TEST_CASES[question["id"]]}
-        for question in random.sample(CODING_BANK, 3)
-    ]
+    seen = {
+        question["id"]: attempt.id
+        for attempt in CodingAttempt.query.filter_by(user_id=user.id).order_by(CodingAttempt.id)
+        for question in attempt.questions
+    }
+    questions = pick_problems(random.SystemRandom(), seen)
     attempt = CodingAttempt(
         user_id=user.id,
         session_id=session.id,
@@ -300,7 +333,31 @@ def start_coding():
         "session_id": session.id,
         "questions": public_coding_questions(questions),
         "runner_available": judge0_ready(),
+        "sources": {},
+        "language": language,
+        **clock(session),
     }
+
+
+def saved_sources(session):
+    return (session.metadata_json or {}).get("sources") or {} if session else {}
+
+
+@assessments_bp.post("/coding/<int:attempt_id>/save")
+@jwt_required()
+def save_coding(attempt_id):
+    attempt, session, problem = open_round(CodingAttempt, attempt_id)
+    if problem:
+        return problem
+    if past_grace(session):
+        return {"error": "The time for this round is over."}, 409
+    sources = (request.get_json(silent=True) or {}).get("source_codes")
+    keys = {question["id"] for question in attempt.questions}
+    if not isinstance(sources, dict) or not set(sources) <= keys or not all(isinstance(code, str) and len(code) <= 100_000 for code in sources.values()):
+        return {"error": "This code could not be saved."}, 400
+    session.metadata_json = {**(session.metadata_json or {}), "sources": sources}
+    db.session.commit()
+    return clock(session)
 
 
 JUDGE0_LANGUAGES = {
@@ -479,12 +536,11 @@ def execute_test_case(source_code, language_id, test_case, configuration):
 @assessments_bp.post("/coding/<int:attempt_id>/run")
 @jwt_required()
 def run_code(attempt_id):
-    attempt = db.session.get(CodingAttempt, attempt_id)
-    if not attempt or attempt.user_id != int(get_jwt_identity()):
-        return {"error": "Coding attempt not found."}, 404
-    ensure_exam_open(attempt.user_id)
-    if attempt.completed_at:
-        return {"error": "This coding round is already submitted."}, 409
+    attempt, session, problem = open_round(CodingAttempt, attempt_id)
+    if problem:
+        return problem
+    if past_grace(session):
+        return {"error": "The time for this round is over."}, 409
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
         return {"error": "Execution details must be an object."}, 400
@@ -572,20 +628,22 @@ def finish_unscored_coding(attempt, source_codes):
 @assessments_bp.post("/coding/<int:attempt_id>/submit")
 @jwt_required()
 def submit_coding(attempt_id):
-    attempt = db.session.get(CodingAttempt, attempt_id)
-    if not attempt or attempt.user_id != int(get_jwt_identity()):
-        return {"error": "Coding attempt not found."}, 404
-    ensure_exam_open(attempt.user_id)
-    if attempt.completed_at:
-        return {"error": "This coding round is already submitted."}, 409
+    attempt, session, problem = open_round(CodingAttempt, attempt_id)
+    if problem:
+        return problem
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
         return {"error": "Submission details must be an object."}, 400
-    source_codes = data.get("source_codes")
     question_ids = {question["id"] for question in attempt.questions}
+    source_codes = data.get("source_codes")
+    if past_grace(session):
+        source_codes = saved_sources(session)
+    over = time_is_up(session)
+    if over and isinstance(source_codes, dict):
+        source_codes = {**dict.fromkeys(question_ids, ""), **source_codes}
     if not isinstance(source_codes, dict) or set(source_codes) != question_ids:
         return {"error": "Provide source code for every coding question before submitting."}, 400
-    if any(not isinstance(source, str) or not source.strip() for source in source_codes.values()):
+    if any(not isinstance(source, str) or not (over or source.strip()) for source in source_codes.values()):
         return {"error": "Every coding question must have source code before submitting."}, 400
     if any(len(source) > 100_000 for source in source_codes.values()):
         return {"error": "Source code must be 100,000 characters or fewer per question."}, 400
@@ -600,7 +658,11 @@ def submit_coding(attempt_id):
         for question in attempt.questions:
             visible = question.get("visible_test_cases", [])
             hidden = question.get("hidden_test_cases", [])
-            graded = execute_test_cases(source_codes[question["id"]], language_id, visible + hidden, configuration)
+            source = source_codes[question["id"]]
+            graded = (
+                execute_test_cases(source, language_id, visible + hidden, configuration) if source.strip()
+                else [grade_result({"status": {"description": "No answer"}}, case) for case in visible + hidden]
+            )
             test_results = graded[:len(visible)] + [{**item, "hidden": True} for item in graded[len(visible):]]
             results.append({
                 "question_id": question["id"],
@@ -625,7 +687,6 @@ def submit_coding(attempt_id):
             source_code=source_codes[result["question_id"]],
             result=result,
         ))
-    session = db.session.get(AssessmentSession, attempt.session_id)
     session.status = "completed"
     session.completed_at = db.func.now()
     complete_user_stage(current_user(), "coding")

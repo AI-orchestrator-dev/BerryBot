@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { motion } from 'motion/react'
 import { STAGE_ROUTES } from '../api'
 import { hasWebGL, useCalm } from '../lib/env'
+import { useExam } from '../lib/exam'
 import { useSignOut } from '../lib/session'
 import { STAGES, stageName, statusOf, useGo, useWorkflow } from '../lib/workflow'
 import { Continue, Icon, PageHead } from './ui'
@@ -10,19 +11,23 @@ import { Continue, Icon, PageHead } from './ui'
 const Core = lazy(() => import('../three/Core'))
 const TONES = { completed: 'done', active: 'active', locked: 'locked' }
 
+const PLACES = [['/', 'Today', 'home'], ['/practice', 'Daily practice', 'bolt'], ['/progress', 'Progress', 'chart']]
+
 function Rail() {
   const { progress } = useWorkflow()
   const signOut = useSignOut()
   const calm = useCalm()
+  const { inRound } = useExam()
   const plates = STAGES.map(([key]) => ({ key, tone: TONES[statusOf(progress, key)] }))
   const done = progress?.completed.length || 0
   return <aside className="rail">
     <div className="wordmark">Verity</div>
+    {!inRound && <nav className="places" aria-label="Main"><ul>{PLACES.map(([to, label, icon]) => <li key={to}><NavLink to={to} end={to === '/'}><Icon name={icon} />{label}</NavLink></li>)}</ul></nav>}
     <div className="rail-core">
       {hasWebGL() && progress && <Suspense fallback={null}><Core plates={plates} calm={calm} label={`${done} of ${STAGES.length} stages complete`} /></Suspense>}
     </div>
-    <p className="rail-count">{done} of {STAGES.length} stages complete</p>
-    <nav aria-label="Stages">
+    <p className="rail-count">Exam {progress?.exam.number || 1}: {done} of {STAGES.length} stages complete</p>
+    <nav className="stages" aria-label="Exam stages">
       <ol>{STAGES.map(([key, label]) => {
         const status = statusOf(progress, key)
         const inside = <><span className="stage-dot">{status === 'completed' && <Icon name="check" />}</span>{label}</>
@@ -58,7 +63,7 @@ export function StageGate({ stage, title, repeatable = false, bare = false, chil
   const [entry] = useState(() => statusOf(progress, stage))
   if (entry === 'active' || (entry === 'completed' && repeatable)) return children
   const body = entry === 'completed'
-    ? <><h2>You have finished this stage</h2><p>{stageName(stage)} can be taken once. Your result is saved and counts towards your final report.</p><Continue>Go to {stageName(progress.current).toLowerCase()}</Continue></>
+    ? <><h2>You have finished this stage</h2><p>{stageName(stage)} can be taken once in each exam. Your result is saved and counts towards your final report.</p><Continue>Go to {stageName(progress.current).toLowerCase()}</Continue></>
     : <><span className="notice-icon"><Icon name="lock" /></span><h2>{stageName(stage)} is locked</h2><p>Finish {stageName(progress.current).toLowerCase()} first. Each stage uses what the one before it found.</p><button className="primary" onClick={() => go()}>Go to {stageName(progress.current).toLowerCase()}</button></>
   return <>{!bare && <PageHead title={title} />}<section className="sheet notice">{body}</section></>
 }

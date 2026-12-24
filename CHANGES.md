@@ -1,5 +1,16 @@
 # VERITY changes
 
+## Daily practice, timers and live questions (24 Dec 2026)
+
+- **One account, many exams.** Resumes are saved per role (up to 12) and used again. Each exam keeps its own results, report and PDF. Leaving the tab three times ends that exam only.
+- **Daily practice.** Eight questions in six minutes, then one interview question with 30 seconds to think and two minutes to answer, with feedback and a better version of the answer. Missed questions come back, weak topics come up more often, and the level follows recent scores.
+- **Dashboard and progress.** Streak and calendar, a daily calendar reminder, score charts, topics from weakest to strongest, and every past exam.
+- **Timers** on aptitude, coding and each interview answer, with an extra-time option. Work is saved on the way and sent when time is up.
+- **Live questions.** The AI writes questions from the resume, checks its own answer key with a second request, and the interviewer builds on the resume, the earlier rounds and the answers so far. Contact details are removed before the resume text goes to the AI.
+- **Bigger question sets.** Aptitude questions with new numbers each time, about 140 role questions, and 12 coding problems.
+- **Fixed:** one hidden test of Two Sum had two right answers.
+- New tables: `practice_exams`, `saved_resumes`, `daily_practices`, `live_questions` (created on start, nothing existing is changed).
+
 ## Supervised exam and voice interview (22 Dec 2026)
 
 - **Full screen from the moment the resume is submitted** until the interview is over. Leaving full screen covers the questions until the candidate goes back.

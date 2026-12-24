@@ -1,8 +1,10 @@
+import { Link } from 'react-router-dom'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import api from '../api'
 import { StageGate } from '../components/Shell'
 import { Continue, Count, ErrorNote, Icon, Meter, PageHead, skillName, Tags } from '../components/ui'
 import { hasWebGL, useCalm } from '../lib/env'
+import { downloadReport, SCORE_NAMES } from '../lib/practice'
 import { useWorkflow } from '../lib/workflow'
 
 const Core = lazy(() => import('../three/Core'))
@@ -97,11 +99,6 @@ function RoadmapBody() {
   </>
 }
 
-const SCORE_NAMES = {
-  resume_ats: 'Resume readability', role_match: 'Role match', aptitude: 'Aptitude',
-  coding: 'Coding', technical_interview: 'Technical interview', hr_interview: 'HR interview', communication: 'Communication',
-}
-
 function FinalBody() {
   const { refresh } = useWorkflow()
   const calm = useCalm()
@@ -115,15 +112,7 @@ function FinalBody() {
   }, [refresh])
 
   async function download() {
-    try {
-      const response = await api.get('/report/final/pdf', { responseType: 'blob' })
-      const url = URL.createObjectURL(response.data)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'verity-final-report.pdf'
-      link.click()
-      URL.revokeObjectURL(url)
-    } catch { setError('The PDF could not be downloaded. Try again.') }
+    try { await downloadReport() } catch { setError('The PDF could not be downloaded. Try again.') }
   }
 
   if (!report) return <><PageHead title="Final report" />{error ? <ErrorNote>{error}</ErrorNote> : <p className="quiet">Adding up your results…</p>}</>
@@ -144,7 +133,7 @@ function FinalBody() {
       </div>
       {report.possible_rejection_reasons?.length > 0 && <><h2>Fix these first</h2><ul className="risks">{report.possible_rejection_reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul></>}
       <ErrorNote>{error}</ErrorNote>
-      <footer className="sheet-foot"><button className="primary" onClick={download}><Icon name="download" />Download PDF report</button></footer>
+      <footer className="sheet-foot"><button className="primary" onClick={download}><Icon name="download" />Download PDF report</button><Link className="ghost" to="/new">Take another exam</Link><Link className="ghost" to="/">Go to my dashboard</Link></footer>
     </section>
   </>
 }

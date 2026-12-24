@@ -2,14 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import api from '../api'
 import { useCamera } from '../lib/camera'
-import { canFullScreen, enterFullScreen, ExamContext, leaveFullScreen } from '../lib/exam'
+import { canFullScreen, enterFullScreen, EXAM_ROUTES, ExamContext, leaveFullScreen } from '../lib/exam'
 import { drawEyes, GazeJudge, loadEyeTracker, readGaze } from '../lib/eyes'
 import { FaceWatch, loadFaceFinder } from '../lib/faces'
 import { addLeave, sendLeaves, unsentLeaves } from '../lib/leaves'
 import { useWorkflow } from '../lib/workflow'
 import { ExamCover, LookNotice } from './Exam'
 
-const EXAM_ROUTES = ['/resume', '/aptitude', '/coding', '/interview']
 const SAMPLE_MS = 150
 const REPORT_MS = 20000
 const OPEN_ROUND = 'verity_open_round'
@@ -157,23 +156,27 @@ export default function ExamProvider({ children }) {
   // Leaves count here at once, so the last one ends the exam even when the
   // server is slow to answer. An older answer never lowers the number.
   const [unsent, setUnsent] = useState(unsentLeaves)
-  const [seen, setSeen] = useState(0)
-  const counted = exam ? exam.leaves + unsent.filter(({ id }) => !exam.leave_ids.includes(id)).length : 0
-  if (counted > seen) setSeen(counted)
+  // Each exam has its own count: one that has ended never closes the next.
+  const number = exam?.number
+  const [most, setMost] = useState({ number: null, leaves: 0 })
+  const seen = most.number === number ? most.leaves : 0
+  const counted = exam ? exam.leaves + unsent.filter((leave) => (leave.exam ?? number) === number && !exam.leave_ids.includes(leave.id)).length : 0
+  if (counted > seen) setMost({ number, leaves: counted })
   const leaves = Math.max(counted, seen)
   const ended = Boolean(exam && (exam.ended || (exam.active && leaves >= exam.limit)))
-  const active = Boolean(exam?.active) && !ended
+  const supervised = EXAM_ROUTES.includes(pathname)
+  const active = Boolean(exam?.active) && !ended && supervised
 
   const onSent = useCallback((data) => {
     apply(data)
     setUnsent(unsentLeaves())
   }, [apply])
   const onLeave = useCallback((reason, stage) => {
-    addLeave(reason, stage)
+    addLeave(reason, stage, number)
     setUnsent(unsentLeaves())
     setWarning({ reason })
     sendLeaves(onSent)
-  }, [onSent])
+  }, [onSent, number])
   useEffect(() => { sendLeaves(onSent) }, [onSent]) // left over from before a reload
   useLeaves(active, stageRef, onLeave)
 
@@ -199,17 +202,18 @@ export default function ExamProvider({ children }) {
   }, [full, active])
 
   // The exam is over: give the screen and the camera back.
-  const inExam = active || EXAM_ROUTES.includes(pathname)
+  // The page that starts an exam has just asked for the full screen.
+  const inExam = supervised || pathname === '/new'
   useEffect(() => {
     if (exam && (ended || !inExam)) leaveFullScreen()
     if (ended) stopCamera()
   }, [exam, ended, inExam, stopCamera])
 
   const covered = active && (Boolean(warning) || (canFullScreen && !full))
-  const value = useMemo(() => ({ active, ended, eyes, draw, beginRound, covered }), [active, ended, eyes, draw, beginRound, covered])
+  const value = useMemo(() => ({ active, ended, inRound, eyes, draw, beginRound, covered }), [active, ended, inRound, eyes, draw, beginRound, covered])
   return <ExamContext.Provider value={value}>
     <div className="exam-content" inert={covered}>{children}</div>
     {active && inRound && !covered && (eyes.status === 'ready' || eyes.look === 'extra_face') && <LookNotice look={eyes.look} />}
-    {covered && <ExamCover warning={warning} leaves={leaves} limit={exam.limit} started={full} onReturn={async () => { await enterFullScreen(); setWarning(null) }} />}
+    {covered && <ExamCover warning={warning} leaves={leaves} limit={exam.limit} started={full} ticking={inRound && pathname !== '/interview'} onReturn={async () => { await enterFullScreen(); setWarning(null) }} />}
   </ExamContext.Provider>
 }

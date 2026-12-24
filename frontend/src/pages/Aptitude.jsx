@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import api from '../api'
 import CameraPreview from '../components/CameraPreview'
 import { CameraCheck } from '../components/Exam'
 import { StageGate } from '../components/Shell'
-import { Continue, ErrorNote, Meter, PageHead, Tags } from '../components/ui'
+import Timer, { useCountdown } from '../components/Timer'
+import { Continue, ErrorNote, Icon, Meter, PageHead, Tags } from '../components/ui'
 import { useCamera } from '../lib/camera'
 import { useCalm } from '../lib/env'
 import { useExam, useExamRound } from '../lib/exam'
@@ -18,7 +19,7 @@ const flip = {
 
 function Results({ result }) {
   return <>
-    <PageHead title="Your aptitude result">{`${result.correct} of ${result.review.length} correct.`}</PageHead>
+    <PageHead title="Your aptitude result">{`${result.timeUp ? 'Time ran out, so your answers were sent as they were. ' : ''}${result.correct} of ${result.review.length} correct.`}</PageHead>
     <section className="sheet">
       <div className="meters"><Meter label="Accuracy" value={result.score} suffix="%" /></div>
       <div className="columns">
@@ -56,6 +57,7 @@ function Round() {
     setError('')
     try {
       const { data } = await api.post('/assessment/aptitude/start')
+      setAnswers(data.answers || {})
       setAttempt(data)
     } catch (err) {
       setError(err.response?.data?.error || err.message || 'The round could not start. Try again.')
@@ -64,19 +66,32 @@ function Round() {
     }
   }
 
-  async function submit() {
+  const sending = useRef(false)
+  async function submit({ timeUp = false } = {}) {
+    if (sending.current) return
+    sending.current = true
     setBusy(true)
     setError('')
     try {
       const { data } = await api.post(`/assessment/aptitude/${attempt.attempt_id}/submit`, { answers })
       await refresh()
-      setResult(data)
+      setResult({ ...data, timeUp })
     } catch (err) {
       setError(err.response?.data?.error || 'Your answers could not be sent. They are still here, so try again.')
     } finally {
+      sending.current = false
       setBusy(false)
     }
   }
+  const seconds = useCountdown(attempt && !result ? attempt.seconds_left : null, () => submit({ timeUp: true }))
+  const over = seconds != null && seconds <= 0
+
+  // Kept on the server too, so a reload or a lost connection loses nothing.
+  useEffect(() => {
+    if (!attempt || result || over || !Object.keys(answers).length) return undefined
+    const timer = setTimeout(() => { api.post(`/assessment/aptitude/${attempt.attempt_id}/save`, { answers }).catch(() => {}) }, 1200)
+    return () => clearTimeout(timer)
+  }, [attempt, result, over, answers])
 
   const questions = attempt?.questions || []
   const question = questions[index]
@@ -85,7 +100,7 @@ function Round() {
   const go = useCallback((next) => setPlace(([now]) => (next < 0 || next >= total ? [now, 1] : [next, next > now ? 1 : -1])), [total])
 
   useEffect(() => {
-    if (!question || result || busy || covered) return undefined
+    if (!question || result || busy || covered || over) return undefined
     const onKey = (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return
       const key = event.key.toUpperCase()
@@ -95,12 +110,12 @@ function Round() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [question, result, busy, covered, index, go, cameraReady])
+  }, [question, result, busy, covered, over, index, go, cameraReady])
 
   if (result) return <Results result={result} />
 
   if (!attempt) return <>
-    <PageHead title="Aptitude round">30 questions on numbers, logic, language, data and analysis. There is no time limit.</PageHead>
+    <PageHead title="Aptitude round">Questions on numbers, logic, language, data and analysis, then five on your resume and role. The timer starts when you do.</PageHead>
     <section className="sheet">
       <CameraCheck action="Start aptitude" busy={busy} onStart={begin}>
         <h2>First, a camera check</h2>
@@ -111,13 +126,13 @@ function Round() {
   </>
 
   return <>
-    <PageHead title={`Question ${index + 1} of ${total}`}>{question.category}, {question.difficulty.toLowerCase()}</PageHead>
+    <div className="timed-head"><PageHead title={`Question ${index + 1} of ${total}`}>{question.category}, {question.difficulty.toLowerCase()}</PageHead><Timer seconds={seconds} total={attempt.limit_seconds} /></div>
     <div className="quiz">
       <div className="quiz-deck">
         <AnimatePresence mode="popLayout" initial={false} custom={way}>
           <motion.section key={question.id} className="sheet quiz-card" custom={way} variants={calm ? {} : flip} initial="enter" animate="rest" exit="exit" transition={{ duration: 0.38, ease: [0.3, 0.7, 0.2, 1] }}>
-            <h2>{question.prompt}</h2>
-            <div className="options" role="radiogroup" aria-label="Answers">{question.options.map((option) => <button key={option.key} role="radio" aria-checked={answers[question.id] === option.key} disabled={!cameraReady || busy} onClick={() => setAnswers({ ...answers, [question.id]: option.key })}><b>{option.key}</b>{option.text}</button>)}</div>
+            <h2>{question.live && <span className="live-tag"><Icon name="spark" />Written from your resume</span>}{question.prompt}</h2>
+            <div className="options" role="radiogroup" aria-label="Answers">{question.options.map((option) => <button key={option.key} role="radio" aria-checked={answers[question.id] === option.key} disabled={!cameraReady || busy || over} onClick={() => setAnswers({ ...answers, [question.id]: option.key })}><b>{option.key}</b>{option.text}</button>)}</div>
           </motion.section>
         </AnimatePresence>
         {!cameraReady && <p className="error" role="alert">{cameraError || 'Camera disconnected. Reconnect it to continue.'} <button className="link" onClick={() => startCamera().catch(() => {})}>Reconnect camera</button></p>}
@@ -126,9 +141,9 @@ function Round() {
           <button className="ghost" disabled={index === 0 || busy} onClick={() => go(index - 1)}>Previous</button>
           {index < total - 1
             ? <button className="primary" disabled={busy} onClick={() => go(index + 1)}>Next question</button>
-            : <button className="primary" disabled={busy || left > 0 || !cameraReady} onClick={submit}>{busy ? 'Submitting…' : 'Submit answers'}</button>}
-          {left === 0 && index < total - 1 && <button className="ghost" disabled={busy || !cameraReady} onClick={submit}>Submit answers</button>}
-          <span className="quiet">{left ? `${left} still to answer` : 'All answered'}</span>
+            : <button className="primary" disabled={busy || (!over && (left > 0 || !cameraReady))} onClick={() => submit({ timeUp: over })}>{busy ? 'Submitting…' : 'Submit answers'}</button>}
+          {(left === 0 || over) && index < total - 1 && <button className="ghost" disabled={busy || (!over && !cameraReady)} onClick={() => submit({ timeUp: over })}>Submit answers</button>}
+          <span className="quiet">{over ? 'Time is up' : left ? `${left} still to answer` : 'All answered'}</span>
         </div>
       </div>
       <aside className="quiz-side">

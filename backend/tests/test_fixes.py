@@ -313,11 +313,11 @@ def test_gemini_interview_uses_openai_compatible_endpoint(client, monkeypatch):
 
     monkeypatch.setattr("app.http_retry.requests.request", fake_post)
     session = client.post("/api/interview/start", headers=headers, json={}).get_json()
-    assert not calls  # the opening question never waits for the provider
+    assert session["question"] == "Tell me about a project." and len(calls) == 1
     response = client.post(f"/api/interview/{session['session_id']}/answer", headers=headers, json={"answer": "I like data."})
     assert response.status_code == 200
     assert response.get_json()["question"] == "Tell me about a project."
-    assert calls == [("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "Bearer gemini-key", "gemini-3.8-flash")]
+    assert calls == 2 * [("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "Bearer gemini-key", "gemini-3.8-flash")]
 
 
 def test_gemini_health_check_reports_rejected_key(client, monkeypatch):

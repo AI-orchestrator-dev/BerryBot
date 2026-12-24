@@ -27,9 +27,9 @@ function keep(leaves) {
   else localStorage.removeItem(key())
 }
 
-export function addLeave(reason, stage) {
+export function addLeave(reason, stage, exam) {
   // The id lets the server count a leave once, however often it is sent.
-  keep([...unsentLeaves(), { id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, at: Date.now(), reason, stage }])
+  keep([...unsentLeaves(), { id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, at: Date.now(), reason, stage, exam }])
 }
 
 let sending = null

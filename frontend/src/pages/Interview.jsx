@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import api from '../api'
 import CameraPreview from '../components/CameraPreview'
 import { CameraCheck } from '../components/Exam'
+import Timer from '../components/Timer'
 import { Continue, ErrorNote, Icon, Meter } from '../components/ui'
 import { useCamera } from '../lib/camera'
 import { useCalm } from '../lib/env'
@@ -43,7 +44,7 @@ function Lobby({ who, setWho, voice, supported, setTyping, busy, error, onStart 
   const { name } = PEOPLE[who]
   return <motion.section className="glass lobby" initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 40 }} transition={{ duration: 0.4 }}>
     <h1>Your HR interview</h1>
-    <p>{voice ? `${name} asks five questions out loud. Answer out loud, like a real interview. When you stop talking, your answer is sent.` : `${name} asks five questions out loud. You type your answers.`}</p>
+    <p>{voice ? `${name} has read your resume and seen your earlier rounds. Five questions, two minutes for each answer. Answer out loud, and when you stop talking your answer is sent.` : `${name} has read your resume and seen your earlier rounds. Five questions out loud, two minutes to type each answer.`}</p>
     <fieldset><legend>Who should interview you?</legend>
       <div className="people">{Object.entries(PEOPLE).map(([key, person]) => <button type="button" key={key} aria-pressed={who === key} onClick={() => setWho(key)}><img src={person.image} alt="" />{person.name}</button>)}</div>
     </fieldset>
@@ -108,6 +109,7 @@ export default function Interview() {
   const [number, setNumber] = useState(1)
   const [typed, setTyped] = useState('')
   const [countdown, setCountdown] = useState(null)
+  const [left, setLeft] = useState(null) // seconds for this answer; counts only during the candidate's turn
   const [evaluation, setEvaluation] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -159,6 +161,7 @@ export default function Interview() {
       const { data } = await api.post('/interview/start', { interviewer: who, mode: voice ? 'voice' : 'text' })
       setSession(data)
       setNumber(data.question_number || 1)
+      setLeft(data.answer_seconds || 120)
       setBot('idle')
       await wait(calm ? 100 : 2200) // the walk to the desk
       const name = firstName()
@@ -174,8 +177,9 @@ export default function Interview() {
   }
 
   const sending = useRef(false) // set at once, unlike state, so an answer goes out only once
-  async function send() {
-    const text = (voice ? dictation.text : typed).trim()
+  async function send({ timeUp = false } = {}) {
+    let text = (voice ? dictation.text : typed).trim()
+    if (timeUp && text.length < 3) text = 'I have no answer to this question.'
     if (sending.current || busy || text.length < 3) return
     sending.current = true
     const delivery = voice ? dictation.measure() : { spoken: false }
@@ -195,6 +199,7 @@ export default function Interview() {
         say('That was my last question. Thank you for your time, it was good to meet you.', { after: 'pleased' })
       } else {
         setNumber(data.question_number)
+        setLeft(session.answer_seconds || 120)
         setQuestion(data.question)
         say(data.question)
       }
@@ -238,6 +243,23 @@ export default function Interview() {
     }
   }, [hearing, error, timing])
 
+  // The answer timer. It stands still while the interviewer speaks, and while
+  // the exam is covered or the camera is off.
+  const myTurn = live && bot === 'listening' && !paused && !busy && !error
+  useEffect(() => {
+    if (!myTurn) return undefined
+    let last = Date.now()
+    const timer = setInterval(() => {
+      const now = Date.now()
+      const passed = (now - last) / 1000
+      last = now
+      setLeft((seconds) => Math.max(0, seconds - passed))
+    }, 250)
+    return () => clearInterval(timer)
+  }, [myTurn])
+  const timeUp = myTurn && left === 0
+  useEffect(() => { if (timeUp) act.current.send({ timeUp: true }) }, [timeUp])
+
   function repeat() {
     dictation.clear()
     setError('')
@@ -280,11 +302,11 @@ export default function Interview() {
     {evaluation && <Results evaluation={evaluation} />}
 
     {session && <section className={`dock ${evaluation ? 'closing' : ''}`}>
-      <p className={`bot-status ${bot}`} role="status"><i />{status}</p>
+      <div className="turn"><p className={`bot-status ${bot}`} role="status"><i />{status}</p>{live && bot === 'listening' && <Timer seconds={left} total={session.answer_seconds || 120} label="Time left for this answer" className="on-dark" />}</div>
       {line && <p className="caption" aria-live="polite" aria-label={line}><Caption key={line} player={player} text={line} speaking={bot === 'speaking'} /></p>}
       {live && !cameraReady && <p className="error" role="alert">{cameraError || 'Your camera is off, so the interview is paused.'} <button className="link" onClick={() => startCamera().catch(() => {})}>Turn camera on</button></p>}
       {live && line && voice && bot === 'speaking' && <button className="ghost on-dark skip" onClick={() => { player.stop(); setBot('listening') }}><Icon name="mic" />Answer now</button>}
-      {live && voice && !paused && (bot === 'listening' || bot === 'thinking') && <Spoken text={dictation.text} countdown={countdown} sending={busy} failed={Boolean(error)} onSend={send} onAgain={again} onRepeat={repeat} />}
+      {live && voice && !paused && (bot === 'listening' || bot === 'thinking') && <Spoken text={dictation.text} countdown={countdown} sending={busy} failed={Boolean(error)} onSend={() => send()} onAgain={again} onRepeat={repeat} />}
       {live && line && !voice && <form className="answer" onSubmit={(event) => { event.preventDefault(); send() }}>
         <textarea
           ref={box} rows="2" aria-label="Your answer" value={typed} disabled={busy || paused}

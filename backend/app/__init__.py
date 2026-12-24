@@ -70,6 +70,7 @@ def create_app(test_config=None):
     from .interview import interview_bp
     from .proctor import proctor_bp
     from .reports import reports_bp
+    from .practice import practice_bp
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(workflow_bp, url_prefix="/api/workflow")
@@ -78,6 +79,7 @@ def create_app(test_config=None):
     app.register_blueprint(interview_bp, url_prefix="/api/interview")
     app.register_blueprint(proctor_bp, url_prefix="/api/proctor")
     app.register_blueprint(reports_bp, url_prefix="/api/report")
+    app.register_blueprint(practice_bp, url_prefix="/api/practice")
 
     @app.errorhandler(PermissionError)
     def stage_locked(error):

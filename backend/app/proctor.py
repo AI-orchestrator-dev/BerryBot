@@ -9,6 +9,7 @@ from flask import Blueprint, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
 from . import db
+from .exams import exam_number
 from .models import (
     AptitudeAttempt, AssessmentSession, CodingAttempt, ExamGuard, InterviewSession,
     Resume, User,
@@ -22,7 +23,7 @@ LEAVE_LIMIT = 3
 LEAVE_REASONS = ("tab", "window")
 EYE_SECONDS = ("watched", "on_screen", "away", "no_face", "extra_face")
 EYE_COUNTS = ("look_aways", "extra_faces")
-ENDED_MESSAGE = f"This exam has ended because the exam tab was left {LEAVE_LIMIT} times."
+ENDED_MESSAGE = f"This exam has ended because the exam tab was left {LEAVE_LIMIT} times. You can start a new one from your dashboard."
 
 
 def guard_for(user_id, create=False):
@@ -44,6 +45,7 @@ def exam_state(user_id, completed):
     guard = guard_for(user_id)
     ended = bool(guard and guard.ended_at)
     return {
+        "number": exam_number(user_id),
         "active": not ended and "resume_upload" in completed and "ai_interview" not in completed,
         "leaves": len(guard.leaves or []) if guard else 0,
         "leave_ids": [item["id"] for item in (guard.leaves or []) if item.get("id")] if guard else [],
@@ -106,6 +108,9 @@ def leave():
     exam = exam_state(user.id, completed_stages(user.workflow))
     data = _payload()
     leave_id = data.get("id") if isinstance(data.get("id"), str) else ""
+    # A switch the browser could not send in time must not count against the next exam.
+    if data.get("exam") not in (None, exam["number"]):
+        return serialize(user.workflow)
     if not exam["active"] or leave_id[:40] in exam["leave_ids"]:
         return serialize(user.workflow)
     guard = guard_for(user.id, create=True)

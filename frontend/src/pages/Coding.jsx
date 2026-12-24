@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import api from '../api'
 import CameraPreview from '../components/CameraPreview'
 import { CameraCheck } from '../components/Exam'
 import { StageGate } from '../components/Shell'
+import Timer, { useCountdown } from '../components/Timer'
 import { ErrorNote, Icon, PageHead } from '../components/ui'
 import { useCamera } from '../lib/camera'
 import { useExamRound } from '../lib/exam'
@@ -55,8 +56,9 @@ function Round() {
 
   const start = () => attemptTo('start', async () => {
     const { data } = await api.post('/assessment/coding/start', { language })
-    setSources(Object.fromEntries(data.questions.map((q) => [q.id, TEMPLATES[language] || ''])))
-    setAttempt({ ...data, language })
+    const spoken = data.language || language
+    setSources(Object.fromEntries(data.questions.map((q) => [q.id, data.sources?.[q.id] ?? (TEMPLATES[spoken] || '')])))
+    setAttempt({ ...data, language: spoken })
   }, 'The round could not start. Try again.')
 
   useExamRound('coding', Boolean(attempt))
@@ -69,13 +71,28 @@ function Round() {
     setResults((current) => ({ ...current, [question.id]: data.result }))
   }, 'Your code could not be run. Try again.')
 
-  const submit = () => attemptTo('submit', async () => {
-    await api.post(`/assessment/coding/${attempt.attempt_id}/submit`, { source_codes: sources })
+  const sending = useRef(false)
+  const submit = () => sending.current ? null : attemptTo('submit', async () => {
+    sending.current = true
+    try {
+      await api.post(`/assessment/coding/${attempt.attempt_id}/submit`, { source_codes: sources })
+    } finally { sending.current = false }
+    setDone(true)
     await go('/interview')
   }, 'The round could not be submitted. Try again.')
 
+  const [done, setDone] = useState(false)
+  const seconds = useCountdown(attempt && !done ? attempt.seconds_left : null, submit)
+  const over = seconds != null && seconds <= 0
+  const touched = useRef(false)
+  useEffect(() => {
+    if (!attempt || done || over || !touched.current) return undefined
+    const timer = setTimeout(() => { api.post(`/assessment/coding/${attempt.attempt_id}/save`, { source_codes: sources }).catch(() => {}) }, 2000)
+    return () => clearTimeout(timer)
+  }, [attempt, done, over, sources])
+
   if (!attempt) return <>
-    <PageHead title="Coding round">Three problems, one language. Your program reads input and prints the answer, then runs against sample tests. Hidden tests are added when you submit.</PageHead>
+    <PageHead title="Coding round">Three problems, one language. Your program reads input and prints the answer, then runs against sample tests. Hidden tests are added when you submit. The timer starts when you do.</PageHead>
     <section className="sheet">
       <CameraCheck action="Start coding" busy={Boolean(busy)} onStart={start}>
         <label>Language<select value={language} onChange={(event) => setLanguage(event.target.value)}>{Object.keys(TEMPLATES).map((item) => <option key={item}>{item}</option>)}</select></label>
@@ -89,7 +106,7 @@ function Round() {
   return <>
     <div className="coding-head">
       <div className="switch" role="group" aria-label="Problems">{attempt.questions.map((q, index) => <button key={q.id} aria-pressed={index === active} onClick={() => setActive(index)}>{q.title}{solved(results[q.id]) && <Icon name="check" />}</button>)}</div>
-      <CameraPreview className="mini" />
+      <div className="coding-tools"><Timer seconds={seconds} total={attempt.limit_seconds} /><CameraPreview className="mini" /></div>
     </div>
     <div className="coding">
       <section className="sheet brief">
@@ -100,14 +117,15 @@ function Round() {
         {question.examples?.map((example) => <div className="example" key={example.input}><div><h2>Example input</h2><pre>{example.input}</pre></div><div><h2>Example output</h2><pre>{example.output}</pre></div></div>)}
       </section>
       <section className="workbench">
-        <Editor language={attempt.language} value={sources[question.id] || ''} onChange={(value) => setSources((current) => ({ ...current, [question.id]: value }))} />
+        <Editor language={attempt.language} value={sources[question.id] || ''} onChange={(value) => { touched.current = true; setSources((current) => ({ ...current, [question.id]: value })) }} />
         <div className="workbench-bar">
-          <button className="primary" disabled={!cameraReady || Boolean(busy) || attempt.runner_available === false} onClick={run}>{busy === 'run' ? 'Running tests…' : 'Run tests'}</button>
+          <button className="primary" disabled={!cameraReady || over || Boolean(busy) || attempt.runner_available === false} onClick={run}>{busy === 'run' ? 'Running tests…' : 'Run tests'}</button>
           {confirming
             ? <><span>{attempt.runner_available === false ? 'Your answers will be saved without a score.' : `${passed} of ${attempt.questions.length} problems pass the sample tests.`} This ends the round.</span><button className="ghost on-dark" disabled={Boolean(busy)} onClick={submit}>{busy === 'submit' ? 'Submitting…' : 'Submit round'}</button><button className="ghost on-dark" onClick={() => setConfirming(false)}>Keep coding</button></>
-            : <button className="ghost on-dark" disabled={!cameraReady || Boolean(busy)} onClick={() => setConfirming(true)}>Submit round</button>}
+            : <button className="ghost on-dark" disabled={(!over && !cameraReady) || Boolean(busy)} onClick={() => setConfirming(true)}>Submit round</button>}
         </div>
         {!cameraReady && <p className="error">{cameraError || 'Camera disconnected.'} <button className="link" onClick={() => startCamera().catch(() => {})}>Reconnect camera</button></p>}
+        {over && <p className="error" role="alert">Time is up. {busy === 'submit' ? 'Sending your code…' : 'Submit the round to go on.'}</p>}
         <ErrorNote>{error}</ErrorNote>
         {attempt.runner_available === false && <p className="quiet">Running code is not set up on this site yet. You can still submit your answers, and this round is left out of your final score.</p>}
         {result && <div className={`tests ${solved(result) ? 'passed' : ''}`} role="status">

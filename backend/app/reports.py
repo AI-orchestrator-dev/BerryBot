@@ -10,8 +10,9 @@ from . import db
 from .models import (
     AptitudeAttempt, BehaviourAnalysis, CodingAttempt, FinalReport,
     InterviewEvaluation, InterviewSession, LearningRoadmap,
-    RejectionAnalysis, Resume, ResumeAnalysis, User,
+    PracticeExam, RejectionAnalysis, Resume, ResumeAnalysis, User,
 )
+from .exams import exam_number, scoped, utc
 from .proctor import eye_summary, guard_for
 from .workflow import complete_user_stage, require_stage
 
@@ -19,13 +20,13 @@ reports_bp = Blueprint("reports", __name__)
 
 
 def latest(model, user_id):
-    return model.query.filter_by(user_id=user_id).order_by(model.id.desc()).first()
+    return scoped(model, user_id).order_by(model.id.desc()).first()
 
 
 def latest_completed(model, user_id):
     """Newest finished attempt, so an unscored attempt never hides a real score."""
     return (
-        model.query.filter(model.user_id == user_id, model.completed_at.isnot(None))
+        scoped(model, user_id).filter(model.completed_at.isnot(None))
         .order_by(model.id.desc())
         .first()
     )
@@ -189,16 +190,8 @@ def roadmap():
     return report.roadmap
 
 
-@reports_bp.get("/final")
-@jwt_required()
-def final_report():
-    user_id = int(get_jwt_identity())
-    user = db.session.get(User, user_id)
-    saved = FinalReport.query.filter_by(user_id=user_id).first()
-    if "final_dashboard" in (user.workflow.completed_stages or []) and saved:
-        # Reloading the dashboard returns the stored report and changes nothing.
-        return saved.report
-    require_stage(user, "final_dashboard", "Complete the learning roadmap before the final dashboard.")
+def compile_report(user_id):
+    """The current exam's results so far, whether or not it is finished."""
     resume = latest(Resume, user_id)
     analysis = resume.analysis if resume else None
     aptitude = latest_completed(AptitudeAttempt, user_id)
@@ -225,7 +218,7 @@ def final_report():
     }
     available = [(key, value, weights[key]) for key, value in scores.items() if value is not None]
     overall = round(sum(value * weight for _, value, weight in available) / sum(weight for _, _, weight in available)) if available else 0
-    report = {
+    return {
         "scores": scores,
         "overall_score": overall,
         "job_role_readiness": overall,
@@ -237,6 +230,19 @@ def final_report():
         "missing_skills": analysis.missing_skills if analysis else [],
         "formula": "Available-score weighted average; unavailable scores are excluded, never treated as zero.",
     }
+
+
+@reports_bp.get("/final")
+@jwt_required()
+def final_report():
+    user_id = int(get_jwt_identity())
+    user = db.session.get(User, user_id)
+    saved = FinalReport.query.filter_by(user_id=user_id).first()
+    if "final_dashboard" in (user.workflow.completed_stages or []) and saved:
+        # Reloading the dashboard returns the stored report and changes nothing.
+        return saved.report
+    require_stage(user, "final_dashboard", "Complete the learning roadmap before the final dashboard.")
+    report = compile_report(user_id)
     if saved:
         saved.report = report
     else:
@@ -306,13 +312,24 @@ def wrap_text(pdf, text, font, size, width):
 @jwt_required()
 def final_pdf():
     user_id = int(get_jwt_identity())
-    saved = FinalReport.query.filter_by(user_id=user_id).first()
-    if not saved:
-        return {"error": "Open the final dashboard before downloading the report."}, 404
-    report = saved.report or {}
     user = db.session.get(User, user_id)
-    resume = latest(Resume, user_id)
-    role = resume.job_role if resume and resume.job_role else "Not selected"
+    number = request.args.get("exam", type=int)
+    earlier = PracticeExam.query.filter_by(user_id=user_id, number=number).first() if number else None
+    if earlier and earlier.summary:
+        if earlier.summary["status"] != "finished":
+            return {"error": "Only finished exams have a report."}, 404
+        report = earlier.summary["report"]
+        role = earlier.job_role or "Not selected"
+        finished = datetime.fromisoformat(earlier.summary["last_activity"]) if earlier.summary.get("last_activity") else utc(earlier.started_at)
+    else:
+        saved = FinalReport.query.filter_by(user_id=user_id).first()
+        finished_now = number == exam_number(user_id) and latest_completed(InterviewSession, user_id)
+        if number and number != exam_number(user_id) or not (saved or finished_now):
+            return {"error": "Open the final dashboard before downloading the report."}, 404
+        report = compile_report(user_id) if finished_now else saved.report or {}
+        resume = latest(Resume, user_id)
+        role = resume.job_role if resume and resume.job_role else "Not selected"
+        finished = datetime.now(timezone.utc)
 
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=A4)
@@ -330,7 +347,7 @@ def final_pdf():
     pdf.drawString(left, height - 78, "Candidate evaluation report")
     pdf.drawRightString(right, height - 58, (user.name if user else "")[:60])
     pdf.drawRightString(right, height - 78, f"Target role: {role[:50]}")
-    pdf.drawRightString(right, height - 98, datetime.now(timezone.utc).strftime("%d %b %Y"))
+    pdf.drawRightString(right, height - 98, finished.strftime("%d %b %Y"))
 
     y = height - 165
     pdf.setFillColorRGB(*blue)

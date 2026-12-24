@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import secrets
@@ -9,7 +10,7 @@ from pypdf import PdfReader
 from werkzeug.utils import secure_filename
 
 from . import db
-from .models import Resume, ResumeAnalysis, ResumeText, User
+from .models import Resume, ResumeAnalysis, ResumeText, SavedResume, User
 from .workflow import complete_user_stage, is_stage_open
 
 resume_bp = Blueprint("resume", __name__)
@@ -95,6 +96,85 @@ def resume_suggestions(text, matching, missing):
     return suggestions[:5]
 
 
+def analyse_text(resume, text):
+    """Score a resume's text against its role and store the result."""
+    job_role = resume.job_role
+    extracted_skills = extract_skills(text)
+    required = ROLE_SKILLS.get(job_role, ["problem solving", "communication", "git", "testing"])
+    matching = sorted(set(extracted_skills).intersection(required))
+    missing = sorted(set(required).difference(extracted_skills))
+    role_score = round(len(matching) / len(required) * 100)
+    ats_score = min(100, 45 + len(matching) * 8 + min(20, len(text) // 250))
+
+    analysis = resume.analysis or ResumeAnalysis(resume_id=resume.id)
+    analysis_values = dict(
+        extracted_data={
+            "name": extract_name(text),
+            "github_url": resume.github_url,
+            "email": next((m.group(0) for m in re.finditer(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)), None),
+            "detected_skills": extracted_skills,
+        },
+        ats_score=ats_score,
+        role_match_score=role_score,
+        matching_skills=matching,
+        missing_skills=missing,
+        strong_skills=matching,
+        weak_skills=missing[:3],
+        suggestions=resume_suggestions(text, matching, missing),
+    )
+    # Re-analyzing a resume updates its analysis instead of inserting a duplicate row.
+    for field, value in analysis_values.items():
+        setattr(analysis, field, value)
+    db.session.add(analysis)
+    return analysis
+
+
+def public_analysis(analysis):
+    return {
+        "extracted": analysis.extracted_data,
+        "ats_score": analysis.ats_score,
+        "role_match_score": analysis.role_match_score,
+        "matching_skills": analysis.matching_skills,
+        "missing_skills": analysis.missing_skills,
+        "strong_skills": analysis.strong_skills,
+        "weak_skills": analysis.weak_skills,
+        "suggestions": analysis.suggestions,
+    }
+
+
+MAX_SAVED = 12
+
+
+def save_resume(user_id, job_role, filename, size, text):
+    """Keep a resume for next time. The same file for the same role is kept once."""
+    kept = SavedResume.query.filter_by(user_id=user_id).all()
+    for item in kept:
+        if item.job_role == job_role and item.text == text:
+            return item
+    if len(kept) >= MAX_SAVED:
+        return None
+    saved = SavedResume(user_id=user_id, job_role=job_role, filename=filename, size_bytes=size, text=text)
+    db.session.add(saved)
+    db.session.flush()
+    return saved
+
+
+def read_upload(file):
+    """Return (filename, size, text, None) for a readable PDF, or (None, None, None, message)."""
+    if not file or not file.filename:
+        return None, None, None, "Choose a PDF resume."
+    if not file.filename.lower().endswith(".pdf"):
+        return None, None, None, "Only PDF resumes are accepted."
+    data = file.read()
+    try:
+        text = extract_text(io.BytesIO(data))
+    except ValueError as exc:
+        return None, None, None, str(exc)
+    if not text.strip():
+        return None, None, None, "No text could be read from this PDF. Upload a PDF made from a document, not a scanned image."
+    return secure_filename(file.filename) or "resume.pdf", len(data), text, None
+
+
 @resume_bp.post("/upload")
 @jwt_required()
 def upload():
@@ -172,46 +252,21 @@ def analyze():
             text = extract_text(path)
         except (ValueError, FileNotFoundError):
             return {"error": "Your uploaded file is no longer available. Upload your resume again."}, 410
-    extracted_skills = extract_skills(text)
-    required = ROLE_SKILLS.get(job_role, ["problem solving", "communication", "git", "testing"])
-    matching = sorted(set(extracted_skills).intersection(required))
-    missing = sorted(set(required).difference(extracted_skills))
-    role_score = round(len(matching) / len(required) * 100)
-    ats_score = min(100, 45 + len(matching) * 8 + min(20, len(text) // 250))
-
-    analysis = resume.analysis or ResumeAnalysis(resume_id=resume.id)
-    analysis_values = dict(
-        extracted_data={
-            "name": extract_name(text),
-            "github_url": resume.github_url,
-            "email": next((m.group(0) for m in re.finditer(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)), None),
-            "detected_skills": extracted_skills,
-        },
-        ats_score=ats_score,
-        role_match_score=role_score,
-        matching_skills=matching,
-        missing_skills=missing,
-        strong_skills=matching,
-        weak_skills=missing[:3],
-        suggestions=resume_suggestions(text, matching, missing),
-    )
-    # Re-analyzing a resume updates its analysis instead of inserting a duplicate row.
-    for field, value in analysis_values.items():
-        setattr(analysis, field, value)
-    db.session.add(analysis)
-
+    analysis = analyse_text(resume, text)
+    save_resume(user.id, job_role, resume.original_filename, resume.size_bytes, text)
     complete_user_stage(user, "resume_upload")
     db.session.commit()
 
-    return {
-        "analysis": {
-            "extracted": analysis.extracted_data,
-            "ats_score": analysis.ats_score,
-            "role_match_score": analysis.role_match_score,
-            "matching_skills": analysis.matching_skills,
-            "missing_skills": analysis.missing_skills,
-            "strong_skills": analysis.strong_skills,
-            "weak_skills": analysis.weak_skills,
-            "suggestions": analysis.suggestions,
-        }
-    }
+    return {"analysis": public_analysis(analysis)}
+
+
+@resume_bp.get("/current")
+@jwt_required()
+def current():
+    """How the resume of the current exam reads."""
+    from .reports import latest
+
+    resume = latest(Resume, int(get_jwt_identity()))
+    if not resume or not resume.analysis:
+        return {"error": "This exam has no resume yet."}, 404
+    return {"analysis": public_analysis(resume.analysis), "job_role": resume.job_role}

@@ -22,7 +22,7 @@ def leave(client, headers, **data):
 def test_third_tab_switch_ends_the_exam_for_good(client):
     headers = auth_headers(register(client))
     # Nothing counts before the resume is in.
-    assert leave(client, headers).get_json()["exam"] == {"active": False, "leaves": 0, "leave_ids": [], "limit": 3, "ended": False}
+    assert leave(client, headers).get_json()["exam"] == {"number": 1, "active": False, "leaves": 0, "leave_ids": [], "limit": 3, "ended": False}
 
     set_stage(client, ["resume_upload"], "aptitude")
     attempt = client.post("/api/assessment/aptitude/start", headers=headers).get_json()
@@ -30,7 +30,7 @@ def test_third_tab_switch_ends_the_exam_for_good(client):
     assert client.get("/api/workflow", headers=headers).get_json()["exam"]["active"] is True
 
     body = leave(client, headers, reason="window").get_json()
-    assert body["exam"] == {"active": False, "leaves": 3, "leave_ids": [], "limit": 3, "ended": True}
+    assert body["exam"] == {"number": 1, "active": False, "leaves": 3, "leave_ids": [], "limit": 3, "ended": True}
     assert {stage["status"] for stage in body["stages"]} == {"completed", "locked"}
     answers = {question["id"]: "A" for question in attempt["questions"]}
     blocked = [
@@ -103,7 +103,7 @@ def test_spoken_hr_interview_is_evaluated_and_reaches_the_reports(client, monkey
 
     monkeypatch.setattr("app.http_retry.requests.request", fake)
     session = client.post("/api/interview/start", headers=headers, json={"mode": "voice"}).get_json()
-    assert session["total_questions"] == 5 and "about yourself" in session["question"]
+    assert session["total_questions"] == 5 and session["question"] == "Nice, a sales dashboard. What did you do yourself?"
     answer = "I basically built a sales dashboard and um presented it to the team every week."
     for turn in range(5):
         response = client.post(f"/api/interview/{session['session_id']}/answer", headers=headers, json={
@@ -112,7 +112,7 @@ def test_spoken_hr_interview_is_evaluated_and_reaches_the_reports(client, monkey
         if turn == 0:
             # Read aloud, so no markup, stage directions or name labels.
             assert response.get_json()["question"] == "Nice, a sales dashboard. What did you do yourself?"
-            assert "HR interviewer" in prompts[0][0]["content"] and answer in prompts[0][1]["content"]
+            assert "HR interviewer" in prompts[1][0]["content"] and answer in prompts[1][1]["content"]
     result = response.get_json()["evaluation"]
     assert result["communication_score"] == 100 and result["verdict"]
     assert len(result["answers"]) == 5 and result["answers"][0]["feedback"] == "Good opening."

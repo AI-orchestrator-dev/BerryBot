@@ -198,3 +198,65 @@ class InterviewEvaluation(db.Model):
     session_id = db.Column(db.Integer, db.ForeignKey("interview_sessions.id"), unique=True, nullable=False)
     evaluation = db.Column(db.JSON, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class PracticeExam(db.Model):
+    """One trip through the exam. An account can have any number, one after another.
+
+    Rounds and reports are stored per account, so `floors` keeps the highest id each
+    table had when this exam began: rows above it belong to this exam.
+    An account from before this table has no row until its second exam starts.
+    """
+    __tablename__ = "practice_exams"
+    __table_args__ = (db.UniqueConstraint("user_id", "number"),)
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    number = db.Column(db.Integer, nullable=False)
+    job_role = db.Column(db.String(120), nullable=True)
+    time_percent = db.Column(db.Integer, default=100, nullable=False)
+    floors = db.Column(db.JSON, nullable=False, default=dict)
+    started_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    # Filled in when the next exam starts; from then on this exam no longer changes.
+    summary = db.Column(db.JSON, nullable=True)
+
+
+class SavedResume(db.Model):
+    """A resume kept for one role, ready for the next exam or daily practice."""
+    __tablename__ = "saved_resumes"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    job_role = db.Column(db.String(120), nullable=False)
+    filename = db.Column(db.String(255), nullable=False)
+    size_bytes = db.Column(db.Integer, nullable=False, default=0)
+    text = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    used_at = db.Column(db.DateTime, nullable=True)
+
+
+class DailyPractice(db.Model):
+    """One short daily session: a timed quiz, then one interview question."""
+    __tablename__ = "daily_practices"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    day = db.Column(db.String(10), nullable=False)  # the candidate's own date
+    job_role = db.Column(db.String(120), nullable=False)
+    questions = db.Column(db.JSON, nullable=False)
+    answers = db.Column(db.JSON, nullable=False, default=dict)
+    score = db.Column(db.Integer, nullable=True)
+    prompt = db.Column(db.Text, nullable=False)
+    answer = db.Column(db.Text, nullable=True)
+    feedback = db.Column(db.JSON, nullable=True)
+    limit_seconds = db.Column(db.Integer, nullable=False)
+    started_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    quiz_at = db.Column(db.DateTime, nullable=True)
+    completed_at = db.Column(db.DateTime, nullable=True)
+
+
+class LiveQuestions(db.Model):
+    """Questions the AI wrote for one exam, from the resume, before the round starts."""
+    __tablename__ = "live_questions"
+    __table_args__ = (db.UniqueConstraint("user_id", "exam_number"),)
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    exam_number = db.Column(db.Integer, nullable=False)
+    questions = db.Column(db.JSON, nullable=False)

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react'
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { MotionConfig } from 'motion/react'
 import { ExamEnded } from './components/Exam'
 import ExamProvider from './components/ExamProvider'
@@ -10,11 +10,16 @@ import { statusOf, useWorkflow, WorkflowProvider } from './lib/workflow'
 import { STAGE_ROUTES } from './api'
 import Aptitude from './pages/Aptitude'
 import Coding from './pages/Coding'
+import Dashboard from './pages/Dashboard'
+import ExamReport from './pages/ExamReport'
+import NewExam from './pages/NewExam'
+import Progress from './pages/Progress'
 import { Behaviour, Final, Rejection, Roadmap } from './pages/Reports'
 import Resume from './pages/Resume'
 
 // These two carry the 3D room, so they load only when opened.
 const Auth = lazy(() => import('./pages/Auth'))
+const Daily = lazy(() => import('./pages/Daily'))
 const Interview = lazy(() => import('./pages/Interview'))
 
 const signedIn = () => Boolean(localStorage.getItem('verity_token'))
@@ -23,14 +28,11 @@ function Private() {
   return signedIn() ? <WorkflowProvider><ExamProvider><Pages /></ExamProvider></WorkflowProvider> : <Navigate to="/login" replace />
 }
 
+// An exam that has ended closes its own pages only.
 function Pages() {
-  return useExam().ended ? <ExamEnded /> : <Outlet />
-}
-
-function Home() {
-  const { progress, error } = useWorkflow()
-  if (progress) return <Navigate to={STAGE_ROUTES[progress.current] || '/final'} replace />
-  return error ? <Navigate to="/resume" replace /> : null
+  const { ended } = useExam()
+  const { pathname } = useLocation()
+  return ended && Object.values(STAGE_ROUTES).includes(pathname) ? <ExamEnded /> : <Outlet />
 }
 
 // The live interview fills the screen. Its locked and finished notices use the
@@ -52,9 +54,13 @@ export default function App() {
   return <MotionConfig reducedMotion="user"><CameraProvider><BrowserRouter><Suspense fallback={<div className="loading" />}><Routes>
     <Route path="/login" element={signedIn() ? <Navigate to="/" replace /> : <Auth />} />
     <Route element={<Private />}>
-      <Route path="/" element={<Home />} />
       <Route path="/interview" element={<InterviewRoute />} />
       <Route element={<Shell />}>
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/practice" element={<Daily />} />
+        <Route path="/progress" element={<Progress />} />
+        <Route path="/progress/:number" element={<ExamReport />} />
+        <Route path="/new" element={<NewExam />} />
         <Route path="/resume" element={<Resume />} />
         <Route path="/github" element={<Navigate to="/aptitude" replace />} />
         <Route path="/aptitude" element={<Aptitude />} />
